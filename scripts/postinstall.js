@@ -31,6 +31,8 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { removeNpmBinShims } from './strip-npm-bin.mjs';
 
 const require = createRequire(import.meta.url);
 const isWindows = process.platform === 'win32';
@@ -66,6 +68,11 @@ function rebuild(extraArgs) {
   });
   return result.status === 0;
 }
+
+// Codex refuses to trust a plugin that contains symlinks; npm's .bin shims are
+// symlinks and nothing in the plugin uses them. Strip them on every path,
+// including the fast path below.
+removeNpmBinShims(fileURLToPath(new URL('..', import.meta.url)));
 
 // Fast path: a usable binary may already be present (prebuild fetched during
 // `npm install`, or a prior postinstall built it). Don't rebuild needlessly.

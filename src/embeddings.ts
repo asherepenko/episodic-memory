@@ -17,7 +17,7 @@ import { getTransformersCacheDir, loadTransformers } from './transformers-runtim
  *
  * `version` is stamped into `exchanges.embedding_version` per row and must be
  * UNIQUE per model so that switching models marks every existing row stale and
- * triggers automatic re-embedding (see `embedding-migration.ts`, CLAUDE.md).
+ * triggers automatic re-embedding (see `embedding-migration.ts`, AGENTS.md).
  */
 /** transformers.js quantization levels we use for embedding models */
 type ModelDtype = 'q8' | 'fp32' | 'fp16' | 'int8' | 'uint8' | 'q4' | 'auto';

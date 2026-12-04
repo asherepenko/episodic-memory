@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.2] - 2026-12-04
+
+### Changed
+- **`CLAUDE.md` is now a symlink to `AGENTS.md`.** Codex and Claude Code both read `AGENTS.md`. A fresh Codex install copies the plugin without the symlink, so its hook fingerprint is unaffected.
+
+### Fixed
+- **No more `unsupported plugin entry type: …/node_modules/.bin/…` when Codex fingerprints the plugin.** npm's `.bin` shims are symlinks and nothing in the plugin uses them, so the install step now removes that directory.
+
 ## [1.13.1] - 2026-11-21
 
 ### Fixed

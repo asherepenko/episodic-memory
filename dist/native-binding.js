@@ -6,7 +6,7 @@
  * existing binary stops loading with "Could not locate the bindings file" /
  * "NODE_MODULE_VERSION mismatch". The SessionStart hook still fires, sync still
  * spawns, the MCP server still boots — they just all crash on the first DB open,
- * which reads as "episodic-memory silently stopped working" (see CLAUDE.md
+ * which reads as "episodic-memory silently stopped working" (see AGENTS.md
  * "Native-binding gotcha"). No postinstall can fix this; only the running
  * process can, by rebuilding against the Node it's actually running under.
  *
