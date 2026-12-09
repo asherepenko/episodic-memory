@@ -1,7 +1,7 @@
 {
   "name": "episodic-memory",
-  "version": "1.13.2",
-  "description": "Semantic search for Claude Code and Codex conversations. Remember past discussions, decisions, and patterns.",
+  "version": "1.13.3",
+  "description": "Semantic search for agent conversations. Remember past discussions, decisions, and patterns.",
   "author": {
     "name": "Andrew Sherepenko",
     "email": "andrew.sherepenko@gmail.com"
@@ -21,8 +21,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "Episodic Memory",
-    "shortDescription": "Cross-harness conversation memory for Claude Code and Codex",
-    "longDescription": "Episodic Memory indexes coding-agent conversations and exposes semantic recall across Claude Code and Codex sessions.",
+    "shortDescription": "Cross-harness conversation memory for coding agents",
+    "longDescription": "Episodic Memory indexes coding-agent conversations and exposes semantic recall across agent sessions.",
     "developerName": "Andrew Sherepenko",
     "category": "Developer Tools",
     "capabilities": [

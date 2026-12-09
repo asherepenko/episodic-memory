@@ -1,6 +1,6 @@
 # Episodic Memory
 
-Semantic search for Claude Code and Codex conversations. Remember past discussions, decisions, and patterns.
+Semantic search for agent conversations. Remember past discussions, decisions, and patterns.
 
 > **Note:** This is a fork of [obra/episodic-memory](https://github.com/obra/episodic-memory) with additional features and fixes.
 
@@ -133,7 +133,7 @@ npm install -g .
 ### Quick Start
 
 ```bash
-# Sync conversations from Claude Code and Codex and index them
+# Sync conversations from agents and index them
 episodic-memory sync
 
 # Search your conversation history
@@ -190,7 +190,7 @@ episodic-memory-index
 episodic-memory-search "query"
 ```
 
-### In Claude Code or Codex
+### In your agent
 
 The plugin automatically syncs and indexes conversations from the harness that starts it. Reference past work in natural conversation — the `remembering-conversations` skill dispatches the `search-conversations` agent automatically when recall is needed. Example prompts:
 
@@ -228,9 +228,9 @@ export EPISODIC_MEMORY_CODEX_BIN=/path/to/codex
 export EPISODIC_MEMORY_CONCURRENCY=8
 ```
 
-These settings only affect episodic-memory's summarization calls, not your interactive Claude Code or Codex sessions.
+These settings only affect episodic-memory's summarization calls, not your interactive agent sessions.
 
-**Tuning the background hook:** the SessionStart hook runs a bare `sync --background` and inherits the session's environment, so it does not set a concurrency of its own (it defaults to `2`). To make the background sync summarize faster on a large backlog, export `EPISODIC_MEMORY_CONCURRENCY` in the environment your Claude Code / Codex session inherits — the hook will pick it up. Raise it cautiously: higher concurrency means more simultaneous summarizer API calls and more rate-limit pressure. For a one-off manual catch-up, prefer the `--concurrency` flag (below) instead of changing the environment.
+**Tuning the background hook:** the SessionStart hook runs a bare `sync --background` and inherits the session's environment, so it does not set a concurrency of its own (it defaults to `2`). To make the background sync summarize faster on a large backlog, export `EPISODIC_MEMORY_CONCURRENCY` in the environment your agent session inherits — the hook will pick it up. Raise it cautiously: higher concurrency means more simultaneous summarizer API calls and more rate-limit pressure. For a one-off manual catch-up, prefer the `--concurrency` flag (below) instead of changing the environment.
 
 Codex summarization requires `codex-cli 0.130.0` or newer. If Codex app-server summarization is unavailable, sync logs the reason and falls back to transcript-text summarization.
 
@@ -408,7 +408,7 @@ open output.html
 
 ## How It Works
 
-1. **Sync** - Copies conversation files from Claude Code and Codex transcript directories to archive
+1. **Sync** - Copies conversation files from agent transcript directories to archive
 2. **Parse** - Extracts user-agent exchanges from Claude Code JSONL or Codex rollout JSONL
 3. **Embed** - Generates vector embeddings using Transformers.js (local, offline)
 4. **Index** - Stores in SQLite with sqlite-vec for fast similarity search
@@ -436,7 +436,7 @@ The marker can appear in any message (user or assistant) and excludes the entire
 
 ## MCP Server
 
-When installed as a Claude Code or Codex plugin, episodic-memory provides an MCP (Model Context Protocol) server that exposes tools for searching and viewing conversations.
+When installed as an agent plugin, episodic-memory provides an MCP (Model Context Protocol) server that exposes tools for searching and viewing conversations.
 
 ### Available MCP Tools
 

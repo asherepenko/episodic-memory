@@ -29,7 +29,7 @@ if (args.includes('--help') || args.includes('-h')) {
     console.log(`
 Usage: episodic-memory sync [--background] [--limit <n>] [--no-summaries]
 
-Sync conversations from Claude Code and Codex transcript directories to archive and index them.
+Sync conversations from agent transcript directories to archive and index them.
 
 This command:
 1. Copies new or updated .jsonl files to conversation archive

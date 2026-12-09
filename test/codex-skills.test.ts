@@ -20,13 +20,13 @@ describe('Codex-aware skills', () => {
 
   it('describes episodic memory as cross-harness instead of Claude-only', () => {
     expect(read('skills/remembering-conversations/MCP-TOOLS.md'))
-      .toContain('Claude Code and Codex conversations');
+      .toContain('agent conversations');
     expect(read('agents/search-conversations.md'))
-      .toContain('Claude Code and Codex conversations');
+      .toContain('agent conversations');
     expect(read('prompts/search-agent.md'))
-      .toContain('Claude Code and Codex conversations');
+      .toContain('agent conversations');
     expect(read('src/mcp-server.ts'))
-      .toContain('Claude Code and Codex conversations');
+      .toContain('agent conversations');
     expect(read('README.md'))
       .toContain('Codex plugin');
     expect(read('README.md'))

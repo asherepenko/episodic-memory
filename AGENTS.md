@@ -1,4 +1,4 @@
-Semantic search over Claude Code and Codex conversations. Forked from obra/episodic-memory.
+Semantic search over agent conversations. Forked from obra/episodic-memory.
 
 ## Quick Start
 

@@ -32,19 +32,19 @@ function runScript(scriptPath: string, scriptArgs: string[]): Promise<void> {
 }
 
 function showHelp(): void {
-  console.log(`episodic-memory - Manage and search Claude Code and Codex conversations
+  console.log(`episodic-memory - Manage and search agent conversations
 
 USAGE:
   episodic-memory <command> [options]
 
 COMMANDS:
-  sync        Sync conversations from Claude Code and Codex and index them
+  sync        Sync conversations from agents and index them
   index       Index conversations for search
   search      Search indexed conversations
   show        Display a conversation in readable format
   stats       Show index statistics
   status      At-a-glance health check (engine, index, sync, summaries)
-  doctor      Diagnose Claude Code or Codex integration issues
+  doctor      Diagnose agent integration issues
   backfill    Distill conversations archived before distilling existed
 
 Run 'episodic-memory <command> --help' for command-specific help.

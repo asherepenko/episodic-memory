@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "episodic-memory",
-      "description": "Semantic search for Claude Code and Codex conversations. Remember past discussions, decisions, and patterns.",
-      "version": "1.13.2",
+      "description": "Semantic search for agent conversations. Remember past discussions, decisions, and patterns.",
+      "version": "1.13.3",
       "source": "./",
       "author": {
         "name": "Andrew Sherepenko",
