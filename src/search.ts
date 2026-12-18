@@ -5,6 +5,8 @@ import { SearchResult, ConversationExchange, MultiConceptResult } from './types.
 import { rerankScores, isRerankEnabled } from './reranker.js';
 import { searchSummaries, SummaryHit } from './summary-search.js';
 import { parseSummary } from './summary-index.js';
+import { queryTokens, buildSnippet } from './snippet.js';
+import { rankWithRecency, recencyWeight } from './recency.js';
 import fs from 'fs';
 import readline from 'readline';
 
@@ -18,6 +20,8 @@ export interface SearchOptions {
   git_branch?: string;  // exact match against e.git_branch
   /** absolute repo path: matches cwd equal to it, under it, or under `{repo}__worktrees/` */
   repo?: string;
+  /** clock for recency; tests pin it, callers leave it unset */
+  now?: Date;
   /** drop matches below this cosine similarity (0-1); text mode has none, so it is unaffected */
   minScore?: number;
   /** rerank a larger candidate pool with a cross-encoder; undefined → EPISODIC_MEMORY_RERANK env */
@@ -219,12 +223,6 @@ export function reciprocalRankFusionScored<T extends { id: string }>(
     .map(([id, score]) => ({ row: rowById.get(id)!, score }));
 }
 
-const STOP_WORDS = new Set([
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'did', 'do', 'does', 'for', 'from',
-  'had', 'has', 'have', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'me', 'my', 'of', 'on',
-  'or', 'our', 'so', 'that', 'the', 'their', 'then', 'there', 'this', 'to', 'was', 'we', 'were',
-  'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with', 'you', 'your',
-]);
 
 /**
  * Turn a free-text query into an FTS5 MATCH expression: word tokens (letters,
@@ -233,16 +231,13 @@ const STOP_WORDS = new Set([
  * nothing searchable is left.
  */
 export function buildLexicalQuery(query: string): string | null {
-  const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
-    .filter(t => t.length > 1 && !STOP_WORDS.has(t));
-  const unique = [...new Set(tokens)];
-  return unique.length ? unique.map(t => `"${t}"`).join(' OR ') : null;
+  const tokens = queryTokens(query);
+  return tokens.length ? tokens.map(t => `"${t}"`).join(' OR ') : null;
 }
 
 /** Decision lines that contain a query token first, each group in its original order. */
 function orderDecisions(decisions: string[], query: string): string[] {
-  const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
-    .filter(t => t.length > 1 && !STOP_WORDS.has(t));
+  const tokens = queryTokens(query);
   const hits = (line: string) => tokens.some(t => line.toLowerCase().includes(t));
   return [...decisions.filter(hits), ...decisions.filter(d => !hits(d))];
 }
@@ -397,13 +392,13 @@ export async function searchConversations(
   const lists: Array<Array<{ id: string }>> = mode === 'both'
     ? [summaries.fts, summaries.vec, vecRows, textRows]
     : mode === 'text' ? [summaries.fts, textRows] : [summaries.vec, vecRows];
-  const fused = reciprocalRankFusion(lists, retrieveLimit);
+  const fusedScored = reciprocalRankFusionScored(lists, retrieveLimit);
 
   // The exchange row carries the display data; vector rows first so a real
   // distance survives. Summary-only hits load their mapped exchange.
   const rowById = new Map<string, any>();
   for (const row of [...vecRows, ...textRows]) if (!rowById.has(row.id)) rowById.set(row.id, row);
-  const missing = fused.map(r => r.id).filter(id => !rowById.has(id));
+  const missing = fusedScored.map(f => f.row.id).filter(id => !rowById.has(id));
   if (missing.length > 0) {
     const hydrated = db.prepare(`
       SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
@@ -411,7 +406,18 @@ export async function searchConversations(
     `).all(...missing) as any[];
     for (const row of hydrated) rowById.set(row.id, row);
   }
-  let results: any[] = fused.map(r => rowById.get(r.id)).filter(Boolean);
+  // Recency reorders the fused list before minScore and rerank; a session's
+  // age is its latest activity, so the summary timestamp wins when newer.
+  const ranked = rankWithRecency(
+    fusedScored.filter(f => rowById.has(f.row.id)).map(f => {
+      const row = rowById.get(f.row.id);
+      const summaryTs = summaryById.get(f.row.id)?.timestamp;
+      return { row, score: f.score, timestamp: summaryTs && summaryTs > row.timestamp ? summaryTs : row.timestamp };
+    }),
+    options.now ?? new Date(),
+    recencyWeight(),
+  );
+  let results: any[] = ranked;
 
   if (mode === 'both' && queryVector) {
     // Hits outside the exchange vector list get their real stored distance so
@@ -438,9 +444,9 @@ export async function searchConversations(
       summary = fs.readFileSync(summaryPath, 'utf-8').trim();
     }
 
-    // Create snippet (first 200 chars, collapse newlines)
-    const snippetText = exchange.userMessage.substring(0, 200).replace(/\s+/g, ' ').trim();
-    const snippet = snippetText + (exchange.userMessage.length > 200 ? '...' : '');
+    const tokens = queryTokens(query);
+    const exchangeMatches = tokens.some(t =>
+      exchange.assistantMessage.toLowerCase().includes(t) || exchange.userMessage.toLowerCase().includes(t));
 
     const summaryHit = summaryById.get(row.id);
     const exchangeSimilarity = mode === 'text' || typeof row.distance !== 'number'
@@ -453,13 +459,19 @@ export async function searchConversations(
       : summarySimilarity === undefined ? exchangeSimilarity
       : Math.max(exchangeSimilarity, summarySimilarity);
     const decisions = summaryHit?.decisions ?? (summary ? parseSummary(summary).decisions : []);
+    const ordered = orderDecisions(decisions, query);
+    // A summary-only hit maps to the session's first exchange, which often
+    // says nothing about the query; its matching decision line is the better snippet.
+    const snippet = !exchangeMatches && ordered.length > 0
+      ? buildSnippet([ordered[0]], query)
+      : buildSnippet([exchange.assistantMessage, exchange.userMessage], query);
     return {
       exchange,
       similarity,
       textOnly: mode === 'both' && !row.fromVector,
       snippet,
       summary,
-      ...(decisions.length > 0 ? { decisions: orderDecisions(decisions, query) } : {}),
+      ...(ordered.length > 0 ? { decisions: ordered } : {}),
     } as SearchResult & { summary?: string; textOnly?: boolean };
   });
 
