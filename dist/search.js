@@ -1,10 +1,28 @@
 import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding, EMBEDDER, EmbeddingUnavailableError } from './embeddings.js';
 import { rerankScores, isRerankEnabled } from './reranker.js';
+import { searchSummaries } from './summary-search.js';
+import { parseSummary } from './summary-index.js';
+import { queryTokens, buildSnippet } from './snippet.js';
+import { rankWithRecency, recencyWeight } from './recency.js';
 import fs from 'fs';
 import readline from 'readline';
 /** Candidates retrieved per result slot when collapsing, so `limit` sessions survive. */
 const COLLAPSE_FANOUT = 3;
+/** Up to this many repo-filtered exchanges are scored exactly instead of through vec0's KNN. */
+const EXACT_SCAN_MAX = 20000;
+/** KNN candidates when a repo filter matches too many exchanges for an exact scan. */
+const KNN_K_MAX = 4096;
+/**
+ * Validate and normalize a `repo` filter: it must be absolute; trailing
+ * slashes are dropped and `/` alone means no filter (undefined).
+ */
+export function normalizeRepo(repo) {
+    if (!repo.startsWith('/'))
+        throw new Error(`repo must be an absolute path, got "${repo}"`);
+    const trimmed = repo.replace(/\/+$/, '');
+    return trimmed === '' ? undefined : trimmed;
+}
 /** Candidate pool size when reranking: retrieve more, rerank, keep top `limit`. */
 const RERANK_POOL = 50;
 let rerankUnavailable = false;
@@ -27,27 +45,36 @@ async function tryRerank(query, passages) {
  * by the optional time and metadata filters. Bound parameters keep us
  * safe from SQL injection without regex-based input scrubbing.
  */
-function buildSearchFilters(options) {
+function buildSearchFilters(options, alias = 'e') {
     const parts = [];
     const params = [];
     if (options.after) {
-        parts.push('e.timestamp >= ?');
+        parts.push(`${alias}.timestamp >= ?`);
         params.push(options.after);
     }
     if (options.before) {
-        parts.push('e.timestamp <= ?');
+        parts.push(`${alias}.timestamp <= ?`);
         params.push(options.before);
     }
     if (options.project) {
-        parts.push('e.project = ?');
+        parts.push(`${alias}.project = ?`);
         params.push(options.project);
     }
     if (options.session_id) {
-        parts.push('e.session_id = ?');
+        parts.push(`${alias}.session_id = ?`);
         params.push(options.session_id);
     }
+    if (options.repo) {
+        // '/' is 0x2F and '0' is 0x30, so [R/, R0) is exactly "starts with R/";
+        // ranges need no LIKE escaping and can use the cwd index.
+        const cwd = `${alias}.cwd`;
+        parts.push(`(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`);
+        const wt = `${options.repo}__worktrees`;
+        params.push(options.repo, `${options.repo}/`, `${options.repo}0`, `${wt}/`, `${wt}0`);
+    }
     if (options.git_branch) {
-        parts.push('e.git_branch = ?');
+        // session_summaries has no branch column; a summary carries its mapped exchange's branch.
+        parts.push(alias === 'e' ? 'e.git_branch = ?' : 's.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)');
         params.push(options.git_branch);
     }
     return {
@@ -56,7 +83,7 @@ function buildSearchFilters(options) {
     };
 }
 function hasMetadataFilters(options) {
-    return Boolean(options.project || options.session_id || options.git_branch);
+    return Boolean(options.project || options.session_id || options.git_branch || options.repo);
 }
 const EXCHANGE_SELECT_COLUMNS = `
         e.id,
@@ -154,12 +181,6 @@ export function reciprocalRankFusionScored(lists, limit, k = 60) {
         .slice(0, limit)
         .map(([id, score]) => ({ row: rowById.get(id), score }));
 }
-const STOP_WORDS = new Set([
-    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'did', 'do', 'does', 'for', 'from',
-    'had', 'has', 'have', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'me', 'my', 'of', 'on',
-    'or', 'our', 'so', 'that', 'the', 'their', 'then', 'there', 'this', 'to', 'was', 'we', 'were',
-    'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with', 'you', 'your',
-]);
 /**
  * Turn a free-text query into an FTS5 MATCH expression: word tokens (letters,
  * digits, `_`), lower-cased, stop words dropped, each quoted so FTS syntax in
@@ -167,10 +188,14 @@ const STOP_WORDS = new Set([
  * nothing searchable is left.
  */
 export function buildLexicalQuery(query) {
-    const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
-        .filter(t => t.length > 1 && !STOP_WORDS.has(t));
-    const unique = [...new Set(tokens)];
-    return unique.length ? unique.map(t => `"${t}"`).join(' OR ') : null;
+    const tokens = queryTokens(query);
+    return tokens.length ? tokens.map(t => `"${t}"`).join(' OR ') : null;
+}
+/** Decision lines that contain a query token first, each group in its original order. */
+function orderDecisions(decisions, query) {
+    const tokens = queryTokens(query);
+    const hits = (line) => tokens.some(t => line.toLowerCase().includes(t));
+    return [...decisions.filter(hits), ...decisions.filter(d => !hits(d))];
 }
 /** A result with a known similarity must reach `minScore`; one without (text mode) passes. */
 export function passesMinScore(r, minScore) {
@@ -222,6 +247,7 @@ export function embeddingFallbackNote() {
     return embeddingFailure ? FALLBACK_NOTE : undefined;
 }
 export async function searchConversations(query, options = {}) {
+    options = { ...options, repo: options.repo === undefined ? undefined : normalizeRepo(options.repo) };
     const { limit = 10, after, before } = options;
     let mode = options.mode ?? 'both';
     const rerankOn = isRerankEnabled(options.rerank);
@@ -242,16 +268,29 @@ export async function searchConversations(query, options = {}) {
             mode = 'text';
     }
     const db = initDatabase();
-    let results = [];
     let queryVector;
+    let vecRows = [];
+    let textRows = [];
     const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+    // vec0 applies KNN before WHERE, so when extra metadata filters are active
+    // we ask for more candidates than `limit` and trim afterwards.
+    const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
     if (mode === 'vector' || mode === 'both') {
-        // Vector similarity search.
-        // vec0 applies KNN before WHERE, so when extra metadata filters are
-        // active we ask for more candidates than `limit` and trim afterwards.
         queryVector = Buffer.from(new Float32Array(queryEmbedding).buffer);
-        const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
-        const stmt = db.prepare(`
+        const scoped = options.repo === undefined ? 0 : db.prepare(`
+      SELECT COUNT(*) AS n FROM exchanges AS e WHERE e.is_sidechain = 0 ${filterClause}
+    `).get(...filterParams).n;
+        vecRows = options.repo !== undefined && scoped <= EXACT_SCAN_MAX ? db.prepare(`
+      SELECT
+        ${EXCHANGE_SELECT_COLUMNS},
+        vec_distance_l2(vec.embedding, ?) AS distance
+      FROM exchanges AS e
+      JOIN vec_exchanges AS vec ON vec.id = e.id
+      WHERE e.is_sidechain = 0
+        ${filterClause}
+      ORDER BY distance ASC
+      LIMIT ?
+    `).all(queryVector, ...filterParams, k).map((row) => ({ ...row, fromVector: true })) : db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         vec.distance
@@ -262,18 +301,14 @@ export async function searchConversations(query, options = {}) {
         AND e.is_sidechain = 0
         ${filterClause}
       ORDER BY vec.distance ASC
-    `);
-        results = stmt.all(queryVector, k, ...filterParams).map((row) => ({ ...row, fromVector: true }));
-        // In 'both' mode keep the full candidate list for rank fusion below; only
-        // trim for vector-only mode.
-        if (mode === 'vector' && results.length > retrieveLimit) {
-            results = results.slice(0, retrieveLimit);
-        }
+    `).all(queryVector, options.repo === undefined ? k : KNN_K_MAX, ...filterParams)
+            .slice(0, k)
+            .map((row) => ({ ...row, fromVector: true }));
     }
-    if (mode === 'text' || mode === 'both') {
+    const match = mode === 'vector' ? null : buildLexicalQuery(query);
+    if (match !== null) {
         // Lexical search: BM25 over the FTS5 index, user side weighted double.
-        const match = buildLexicalQuery(query);
-        const textResults = match === null ? [] : db.prepare(`
+        textRows = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         0 as distance
@@ -285,25 +320,52 @@ export async function searchConversations(query, options = {}) {
       ORDER BY bm25(exchanges_fts, 2.0, 1.0)
       LIMIT ?
     `).all(match, ...filterParams, retrieveLimit);
-        if (mode === 'both') {
-            // Fuse the vector and text rankings (vector first = higher authority on
-            // ties) instead of just appending text matches after every vector hit.
-            const lists = [results, textResults];
-            results = reciprocalRankFusion(lists, retrieveLimit);
-            // Text-only hits were selected with a placeholder distance; give them
-            // their real one from the stored vector so the shown % is honest.
-            const textOnly = results.filter((row) => !row.fromVector);
-            if (textOnly.length > 0 && queryVector) {
-                const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
-                for (const row of textOnly) {
-                    const hit = distanceStmt.get(queryVector, row.id);
-                    row.distance = hit ? hit.distance : undefined;
-                }
-            }
-        }
-        else {
-            results = textResults;
-        }
+    }
+    const summaries = searchSummaries(db, match, queryVector, buildSearchFilters(options, 's'), k);
+    const summaryById = new Map();
+    for (const hit of [...summaries.vec, ...summaries.fts]) {
+        if (!summaryById.has(hit.id))
+            summaryById.set(hit.id, hit);
+    }
+    // Lists in authority order; a summary hit and an exchange hit on the same
+    // exchange add their scores because summary hits are keyed by exchange id.
+    const lists = mode === 'both'
+        ? [summaries.fts, summaries.vec, vecRows, textRows]
+        : mode === 'text' ? [summaries.fts, textRows] : [summaries.vec, vecRows];
+    const fusedScored = reciprocalRankFusionScored(lists, retrieveLimit);
+    // The exchange row carries the display data; vector rows first so a real
+    // distance survives. Summary-only hits load their mapped exchange.
+    const rowById = new Map();
+    for (const row of [...vecRows, ...textRows])
+        if (!rowById.has(row.id))
+            rowById.set(row.id, row);
+    const missing = fusedScored.map(f => f.row.id).filter(id => !rowById.has(id));
+    if (missing.length > 0) {
+        const hydrated = db.prepare(`
+      SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
+      WHERE e.id IN (${missing.map(() => '?').join(',')})
+    `).all(...missing);
+        for (const row of hydrated)
+            rowById.set(row.id, row);
+    }
+    // Recency reorders the fused list before minScore and rerank; a session's
+    // age is its latest activity, so the summary timestamp wins when newer.
+    const ranked = rankWithRecency(fusedScored.filter(f => rowById.has(f.row.id)).map(f => {
+        const row = rowById.get(f.row.id);
+        const summaryTs = summaryById.get(f.row.id)?.timestamp;
+        return { row, score: f.score, timestamp: summaryTs && summaryTs > row.timestamp ? summaryTs : row.timestamp };
+    }), options.now ?? new Date(), recencyWeight());
+    let results = ranked;
+    if (mode === 'both' && queryVector) {
+        // Hits outside the exchange vector list get their real stored distance so
+        // the shown % is honest.
+        const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
+        results = results.map((row) => {
+            if (row.fromVector)
+                return row;
+            const hit = distanceStmt.get(queryVector, row.id);
+            return { ...row, distance: hit ? hit.distance : undefined };
+        });
     }
     db.close();
     const mapped = results.map((row) => {
@@ -316,18 +378,32 @@ export async function searchConversations(query, options = {}) {
         if (fs.existsSync(summaryPath)) {
             summary = fs.readFileSync(summaryPath, 'utf-8').trim();
         }
-        // Create snippet (first 200 chars, collapse newlines)
-        const snippetText = exchange.userMessage.substring(0, 200).replace(/\s+/g, ' ').trim();
-        const snippet = snippetText + (exchange.userMessage.length > 200 ? '...' : '');
-        const similarity = mode === 'text' || typeof row.distance !== 'number'
+        const tokens = queryTokens(query);
+        const exchangeMatches = tokens.some(t => exchange.assistantMessage.toLowerCase().includes(t) || exchange.userMessage.toLowerCase().includes(t));
+        const summaryHit = summaryById.get(row.id);
+        const exchangeSimilarity = mode === 'text' || typeof row.distance !== 'number'
             ? undefined
             : EMBEDDER.distanceToSimilarity(row.distance);
+        const summarySimilarity = summaryHit?.distance === undefined
+            ? undefined
+            : EMBEDDER.distanceToSimilarity(summaryHit.distance);
+        const similarity = exchangeSimilarity === undefined ? summarySimilarity
+            : summarySimilarity === undefined ? exchangeSimilarity
+                : Math.max(exchangeSimilarity, summarySimilarity);
+        const decisions = summaryHit?.decisions ?? (summary ? parseSummary(summary).decisions : []);
+        const ordered = orderDecisions(decisions, query);
+        // A summary-only hit maps to the session's first exchange, which often
+        // says nothing about the query; its matching decision line is the better snippet.
+        const snippet = !exchangeMatches && ordered.length > 0
+            ? buildSnippet([ordered[0]], query)
+            : buildSnippet([exchange.assistantMessage, exchange.userMessage], query);
         return {
             exchange,
             similarity,
             textOnly: mode === 'both' && !row.fromVector,
             snippet,
-            summary
+            summary,
+            ...(ordered.length > 0 ? { decisions: ordered } : {}),
         };
     });
     // Hybrid results keep the fused (RRF) order: an exchange both channels
@@ -415,7 +491,7 @@ function makeFileMetaCache() {
  * Returns undefined when the index has content (a real no-match) or when stats
  * can't be read. An empty index covers both no-DB and freshly-installed states.
  */
-export async function buildEmptyResultHint() {
+export async function buildEmptyResultHint(options = {}) {
     let stats;
     try {
         const { getIndexStats } = await import('./stats.js');
@@ -427,14 +503,31 @@ export async function buildEmptyResultHint() {
     if (stats.totalConversations === 0) {
         return 'No conversations are indexed yet — the background sync may still be running (common right after install). Check progress with `episodic-memory status`, or index now with `episodic-memory sync`.';
     }
-    return undefined;
+    const hints = [];
+    if (options.repo) {
+        hints.push(`Nothing matched in ${options.repo} and its worktrees. To search every repo, drop \`repo\` (in /recall: --all-repos).`);
+    }
+    if (stats.summaryIndex && stats.summaryIndex.indexed === 0) {
+        hints.push('Session summaries are not indexed yet: run `episodic-memory index --summaries`.');
+    }
+    return hints.length ? hints.join(' ') : undefined;
 }
-export async function formatResults(results) {
+/** `Scope: …` header line for a repo-scoped result list, or nothing. */
+export function formatScope(repo) {
+    return repo ? `Scope: ${repo} and its worktrees\n\n` : '';
+}
+/** Up to three decision lines under a `Decisions:` label, or nothing. */
+export function formatDecisions(decisions, indent = '   ') {
+    if (!decisions || decisions.length === 0)
+        return '';
+    return `${indent}Decisions:\n${decisions.slice(0, 3).map(d => `${indent}- ${d}\n`).join('')}`;
+}
+export async function formatResults(results, repo) {
     const note = embeddingFallbackNote();
     if (results.length === 0) {
         return note ? `No results found.\n\n${note}` : 'No results found.';
     }
-    let output = `Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
+    let output = `${formatScope(repo)}Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
     if (note)
         output += `${note}\n\n`;
     const meta = makeFileMetaCache();
@@ -453,6 +546,7 @@ export async function formatResults(results) {
         if (result.summary && result.summary.length < 300) {
             output += `   ${result.summary}\n`;
         }
+        output += formatDecisions(result.decisions);
         // Show snippet
         output += `   "${result.snippet}"\n`;
         // Show tool usage if available
@@ -510,9 +604,11 @@ export async function searchMultipleConcepts(concepts, options = {}) {
             const averageSimilarity = conceptSimilarities.reduce((sum, sim) => sum + sim, 0) / conceptSimilarities.length;
             // Use the first result's exchange data (they're all from the same conversation)
             const firstResult = results[0];
+            const decisions = results.find(r => r.decisions)?.decisions;
             multiConceptResults.push({
                 exchange: firstResult.exchange,
                 snippet: firstResult.snippet,
+                ...(decisions ? { decisions } : {}),
                 conceptSimilarities,
                 averageSimilarity
             });
@@ -523,13 +619,13 @@ export async function searchMultipleConcepts(concepts, options = {}) {
     // Apply limit
     return multiConceptResults.slice(0, limit);
 }
-export async function formatMultiConceptResults(results, concepts) {
+export async function formatMultiConceptResults(results, concepts, repo) {
     const note = embeddingFallbackNote();
     if (results.length === 0) {
         const none = `No conversations found matching all concepts: ${concepts.join(', ')}`;
         return note ? `${none}\n\n${note}` : none;
     }
-    let output = `Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`;
+    let output = `${formatScope(repo)}Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`;
     if (note)
         output += `${note}\n\n`;
     const meta = makeFileMetaCache();
@@ -545,6 +641,7 @@ export async function formatMultiConceptResults(results, concepts) {
             .map((sim, i) => `${concepts[i]}: ${Math.round(sim * 100)}%`)
             .join(', ');
         output += `   Concepts: ${scores}\n`;
+        output += formatDecisions(result.decisions);
         // Show snippet
         output += `   "${result.snippet}"\n`;
         // Show tool usage if available

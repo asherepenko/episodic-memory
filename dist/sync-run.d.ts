@@ -19,3 +19,8 @@ export interface RunSyncOptions {
  * then run a batch of embedding migration. Shared by `sync` and `index`.
  */
 export declare function runSync(options?: RunSyncOptions): Promise<void>;
+/**
+ * `episodic-memory index --summaries`: reconcile the whole summary index with
+ * no cap and no deadline. Returns the exit code.
+ */
+export declare function summariesCommand(args: string[]): Promise<number>;

@@ -5,6 +5,25 @@ import { openDatabase } from './db.js';
 import { createUi, num, plural } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
 import { VERSION } from './version.js';
+/** Undefined when the database predates the summary tables. */
+export function countSummaryIndex(db) {
+    try {
+        const one = (sql) => db.prepare(sql).get().c;
+        return {
+            indexed: one('SELECT COUNT(*) c FROM session_summaries'),
+            skipped: one('SELECT COUNT(*) c FROM session_summary_skips'),
+            // vec0 keeps its text keys in a plain shadow table, readable without the extension.
+            missingVectors: one(`SELECT COUNT(*) c FROM session_summaries s
+        WHERE NOT EXISTS (SELECT 1 FROM vec_session_summaries_rowids r WHERE r.id = s.archive_path)`),
+        };
+    }
+    catch {
+        return undefined;
+    }
+}
+export function formatSummaryIndex(c) {
+    return `${num(c.indexed)} indexed · ${num(c.skipped)} skipped · ${num(c.missingVectors)} missing vectors`;
+}
 /**
  * Archived transcripts that the next sync would index: no indexed_files row,
  * or modified since. Uses the same rule as sync, so 0 means search covers the
@@ -126,6 +145,7 @@ export async function getIndexStats(dbPath, options = {}) {
             projectCount: projectCount.count,
             topProjects,
             staleEmbeddings,
+            summaryIndex: countSummaryIndex(db),
         };
     }
     finally {
@@ -172,6 +192,8 @@ export function renderStats(ui, stats) {
     }
     ui.field('Without summaries', without);
     ui.sub('captions on search results; search works without them');
+    if (stats.summaryIndex)
+        ui.field('Summary index', formatSummaryIndex(stats.summaryIndex));
     const stale = stats.staleEmbeddings ?? 0;
     const poison = stats.poisonConversations ?? 0;
     if (stale > 0 || poison > 0) {

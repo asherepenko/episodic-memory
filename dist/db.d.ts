@@ -32,6 +32,13 @@ export declare function initDatabase(): Database.Database;
  */
 export declare function ensureLexicalIndex(db: Database.Database): void;
 /**
+ * One summary row per archive file, with its own BM25 and vector indexes.
+ * Created empty; a separate reconciler fills it. `id` is an explicit INTEGER
+ * PRIMARY KEY so the FTS rowid survives a VACUUM. `session_summary_skips`
+ * records files that were looked at and deliberately not indexed.
+ */
+export declare function ensureSummaryTables(db: Database.Database): void;
+/**
  * One row per archived transcript that indexing has finished with, including
  * files that produced zero exchanges (exclusion markers, metadata-only). Sync
  * indexes any archived file with no row, or whose mtime is newer than its row.

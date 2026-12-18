@@ -1,10 +1,11 @@
-import { createSyncSession, listArchiveProjects, listSourceProjects } from './sync/index.js';
+import { createSyncSession, listArchiveProjects, listSourceProjects, resolveSummaryBudgetMs } from './sync/index.js';
 import { groupProjects } from './sync/project-groups.js';
 import { getArchiveDir, getConversationSourceDirs, getIndexDir } from './paths.js';
 import { getLogPath, setConsoleInfoMuted } from './logger.js';
 import { initDatabase } from './db.js';
 import { generateExchangeEmbedding, initEmbeddings } from './embeddings.js';
 import { runMigrationBatch, countStale } from './embedding-migration.js';
+import { indexSummaries, formatSummaryIndexLine } from './summary-index.js';
 import path from 'path';
 import { tildify } from './cli-ui.js';
 import fs from 'fs';
@@ -156,6 +157,7 @@ export async function runSync(options = {}) {
         }));
         setConsoleInfoMuted(false);
     }
+    await runSummaryIndexPhase(resolveSummaryBudgetMs(options.summaryBudgetMs, process.env.EPISODIC_MEMORY_SUMMARY_BUDGET_SEC));
     // After regular sync, do a batch of embedding migration if any rows are
     // still on the old encoder. Lock-protected; if another process is already
     // migrating, this is a no-op.
@@ -174,6 +176,55 @@ export async function runSync(options = {}) {
             console.log(`\n💡 All ${summaryErrors.length} summarization attempts failed.`);
             console.log(`  Check your API configuration (EPISODIC_MEMORY_API_BASE_URL / ANTHROPIC_API_KEY).`);
         }
+    }
+}
+const SUMMARY_INDEX_LIMIT = 500;
+const SUMMARY_INDEX_BATCH = 50;
+/**
+ * Bring the summary search index up to date, newest first. Runs under the
+ * sync lock; an error here is logged and never fails the sync.
+ */
+async function runSummaryIndexPhase(budgetMs) {
+    let db;
+    try {
+        db = initDatabase();
+        const result = await indexSummaries(db, { limit: SUMMARY_INDEX_LIMIT, deadlineMs: budgetMs });
+        console.log(formatSummaryIndexLine(result));
+    }
+    catch (err) {
+        console.error('episodic-memory: summary index phase error:', err instanceof Error ? err.message : err);
+    }
+    finally {
+        db?.close();
+    }
+}
+/**
+ * `episodic-memory index --summaries`: reconcile the whole summary index with
+ * no cap and no deadline. Returns the exit code.
+ */
+export async function summariesCommand(args) {
+    const extra = args.filter(a => a !== '--summaries');
+    if (extra.length > 0) {
+        console.error(`--summaries cannot be combined with ${extra.join(' ')}`);
+        return 2;
+    }
+    const lock = acquireSyncLock();
+    if (!lock.ok) {
+        console.error(`Sync running: ${lock.holder} holds the index; try again when it finishes`);
+        return 1;
+    }
+    let db;
+    try {
+        db = initDatabase();
+        const result = await indexSummaries(db, {
+            batchSize: SUMMARY_INDEX_BATCH,
+            onProgress: p => console.error(`indexed ${p.indexed}/${p.total}, remaining ${p.remaining}`),
+        });
+        console.log(formatSummaryIndexLine(result));
+        return 0;
+    }
+    finally {
+        db?.close();
     }
 }
 const MIGRATION_BATCH_SIZE = parseInt(process.env.EPISODIC_MEMORY_MIGRATION_BATCH || '500', 10);

@@ -4,7 +4,7 @@ import { indexSession } from './indexer.js';
 import { getDbPath, getArchiveDir } from './paths.js';
 import fs from 'fs';
 import path from 'path';
-import { acquireSyncLock, runSync } from './sync-run.js';
+import { acquireSyncLock, runSync, summariesCommand } from './sync-run.js';
 import { createUi, num, plural, tildify } from './cli-ui.js';
 const command = process.argv[2];
 // Parse --concurrency flag from remaining args
@@ -137,6 +137,9 @@ async function rebuild() {
 }
 async function main() {
     try {
+        if (process.argv.includes('--summaries')) {
+            process.exit(await summariesCommand(process.argv.slice(2)));
+        }
         switch (command) {
             case 'index-session':
                 const sessionId = process.argv[3];

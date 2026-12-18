@@ -217,6 +217,7 @@ export function initDatabase() {
   `);
     ensureIndexedFilesTable(db);
     ensureLexicalIndex(db);
+    ensureSummaryTables(db);
     return db;
 }
 /**
@@ -257,6 +258,60 @@ export function ensureLexicalIndex(db) {
             console.log('Building lexical search index...');
             db.exec(`INSERT INTO exchanges_fts(exchanges_fts) VALUES ('rebuild')`);
         }
+    })();
+}
+/**
+ * One summary row per archive file, with its own BM25 and vector indexes.
+ * Created empty; a separate reconciler fills it. `id` is an explicit INTEGER
+ * PRIMARY KEY so the FTS rowid survives a VACUUM. `session_summary_skips`
+ * records files that were looked at and deliberately not indexed.
+ */
+export function ensureSummaryTables(db) {
+    db.transaction(() => {
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS session_summaries (
+        id INTEGER PRIMARY KEY,
+        archive_path TEXT UNIQUE,
+        exchange_id TEXT,
+        session_id TEXT,
+        project TEXT,
+        cwd TEXT,
+        timestamp TEXT,
+        decisions TEXT,
+        changes TEXT,
+        body TEXT,
+        summary_mtime_ms INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_summaries_cwd ON session_summaries(cwd);
+      CREATE VIRTUAL TABLE IF NOT EXISTS session_summaries_fts USING fts5(
+        decisions, changes, body,
+        content='session_summaries', content_rowid='id',
+        tokenize="unicode61 remove_diacritics 2 tokenchars '_'"
+      );
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ai AFTER INSERT ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(rowid, decisions, changes, body)
+        VALUES (new.id, new.decisions, new.changes, new.body);
+      END;
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ad AFTER DELETE ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(session_summaries_fts, rowid, decisions, changes, body)
+        VALUES ('delete', old.id, old.decisions, old.changes, old.body);
+      END;
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_au AFTER UPDATE OF decisions, changes, body ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(session_summaries_fts, rowid, decisions, changes, body)
+        VALUES ('delete', old.id, old.decisions, old.changes, old.body);
+        INSERT INTO session_summaries_fts(rowid, decisions, changes, body)
+        VALUES (new.id, new.decisions, new.changes, new.body);
+      END;
+      CREATE VIRTUAL TABLE IF NOT EXISTS vec_session_summaries USING vec0(
+        id TEXT PRIMARY KEY,
+        embedding FLOAT[384]
+      );
+      CREATE TABLE IF NOT EXISTS session_summary_skips (
+        archive_path TEXT PRIMARY KEY,
+        summary_mtime_ms INTEGER,
+        reason TEXT
+      );
+    `);
     })();
 }
 /**

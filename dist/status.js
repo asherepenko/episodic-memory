@@ -1,4 +1,4 @@
-import { formatDateRange } from './stats.js';
+import { formatDateRange, formatSummaryIndex } from './stats.js';
 import { createUi, formatAgo, formatBar, num, plural, tildify } from './cli-ui.js';
 import { VERSION } from './version.js';
 const COL = 12;
@@ -38,6 +38,8 @@ export function renderStatus(ui, input) {
             parts.push(ui.paint('yellow', `${num(input.poison)} failed`));
         more(parts.join(' · '));
     }
+    if (stats.summaryIndex)
+        field('Summary index', formatSummaryIndex(stats.summaryIndex));
     field('Embeddings', input.staleEmbeddings > 0
         ? `${ui.paint('yellow', '⚠')} ${plural(input.staleEmbeddings, 'exchange')} on an old model`
         : `${mark(true)} all current`);

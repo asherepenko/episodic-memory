@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-18
+
+### Added
+- **Search answers from what each session decided.** Session summaries are now indexed in their own keyword and vector tables. A session whose summary decisions match your query ranks high even when no single message does, and every result prints up to three `Decisions:` lines (MCP JSON carries all of them in `decisions`). Each sync indexes up to 500 summaries, newest first; run `episodic-memory index --summaries` to index them all at once.
+- **Search one repo and its worktrees.** The MCP `repo` parameter and the CLI `--repo PATH` keep results to sessions whose working directory is that absolute path, a folder under it, or a worktree under `PATH__worktrees/`. This works the same for Claude Code and Codex sessions. Output starts with a `Scope:` line, and an empty result says how to search every repo.
+- **`--` ends the search options.** Every word after it is part of the query, so a query that starts with `-` works.
+
+### Changed
+- **Ranking changed: recent work ranks a little higher.** A fused score loses at most 5% with age, so a year-old match can lose to a week-old one at most two places below it. Set `EPISODIC_MEMORY_RECENCY_WEIGHT=0` to turn it off.
+- **Snippets show the matched text.** A result's snippet is now the part of the exchange around the first query word, not the first 200 characters of the prompt.
+
+### Rollback
+- **Going back to 1.13.3 is safe.** It ignores the new tables. Turning off recency needs only `EPISODIC_MEMORY_RECENCY_WEIGHT=0`.
+
 ## [1.13.3] - 2026-12-09
 
 ### Changed

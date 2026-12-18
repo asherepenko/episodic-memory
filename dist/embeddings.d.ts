@@ -80,6 +80,8 @@ export declare function withQueryPrefix(query: string): string;
  */
 export declare function generateQueryEmbedding(query: string): Promise<number[]>;
 export declare function generateExchangeEmbedding(userMessage: string, assistantMessage: string, toolNames?: string[]): Promise<number[]>;
+/** Embed a passage that is not an exchange, such as a session summary. */
+export declare function generatePassageEmbedding(text: string): Promise<number[]>;
 /**
  * Convert an L2 (Euclidean) distance between two unit-normalized vectors
  * into a cosine similarity in [-1, 1].

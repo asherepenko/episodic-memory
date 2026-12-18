@@ -7476,6 +7476,7 @@ function initDatabase() {
   `);
   ensureIndexedFilesTable(db);
   ensureLexicalIndex(db);
+  ensureSummaryTables(db);
   return db;
 }
 function ensureLexicalIndex(db) {
@@ -7508,6 +7509,54 @@ function ensureLexicalIndex(db) {
       console.log("Building lexical search index...");
       db.exec(`INSERT INTO exchanges_fts(exchanges_fts) VALUES ('rebuild')`);
     }
+  })();
+}
+function ensureSummaryTables(db) {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS session_summaries (
+        id INTEGER PRIMARY KEY,
+        archive_path TEXT UNIQUE,
+        exchange_id TEXT,
+        session_id TEXT,
+        project TEXT,
+        cwd TEXT,
+        timestamp TEXT,
+        decisions TEXT,
+        changes TEXT,
+        body TEXT,
+        summary_mtime_ms INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_summaries_cwd ON session_summaries(cwd);
+      CREATE VIRTUAL TABLE IF NOT EXISTS session_summaries_fts USING fts5(
+        decisions, changes, body,
+        content='session_summaries', content_rowid='id',
+        tokenize="unicode61 remove_diacritics 2 tokenchars '_'"
+      );
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ai AFTER INSERT ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(rowid, decisions, changes, body)
+        VALUES (new.id, new.decisions, new.changes, new.body);
+      END;
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ad AFTER DELETE ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(session_summaries_fts, rowid, decisions, changes, body)
+        VALUES ('delete', old.id, old.decisions, old.changes, old.body);
+      END;
+      CREATE TRIGGER IF NOT EXISTS session_summaries_fts_au AFTER UPDATE OF decisions, changes, body ON session_summaries BEGIN
+        INSERT INTO session_summaries_fts(session_summaries_fts, rowid, decisions, changes, body)
+        VALUES ('delete', old.id, old.decisions, old.changes, old.body);
+        INSERT INTO session_summaries_fts(rowid, decisions, changes, body)
+        VALUES (new.id, new.decisions, new.changes, new.body);
+      END;
+      CREATE VIRTUAL TABLE IF NOT EXISTS vec_session_summaries USING vec0(
+        id TEXT PRIMARY KEY,
+        embedding FLOAT[384]
+      );
+      CREATE TABLE IF NOT EXISTS session_summary_skips (
+        archive_path TEXT PRIMARY KEY,
+        summary_mtime_ms INTEGER,
+        reason TEXT
+      );
+    `);
   })();
 }
 function ensureIndexedFilesTable(db) {
@@ -7931,7 +7980,7 @@ var VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    VERSION = "1.13.3";
+    VERSION = "1.14.0";
   }
 });
 
@@ -8033,13 +8082,32 @@ var init_embedding_migration = __esm({
 var stats_exports = {};
 __export(stats_exports, {
   countPendingIndex: () => countPendingIndex,
+  countSummaryIndex: () => countSummaryIndex,
   formatDateRange: () => formatDateRange,
   formatStats: () => formatStats,
+  formatSummaryIndex: () => formatSummaryIndex,
   getIndexStats: () => getIndexStats,
   renderStats: () => renderStats
 });
 import fs5 from "fs";
 import path7 from "path";
+function countSummaryIndex(db) {
+  try {
+    const one = (sql) => db.prepare(sql).get().c;
+    return {
+      indexed: one("SELECT COUNT(*) c FROM session_summaries"),
+      skipped: one("SELECT COUNT(*) c FROM session_summary_skips"),
+      // vec0 keeps its text keys in a plain shadow table, readable without the extension.
+      missingVectors: one(`SELECT COUNT(*) c FROM session_summaries s
+        WHERE NOT EXISTS (SELECT 1 FROM vec_session_summaries_rowids r WHERE r.id = s.archive_path)`)
+    };
+  } catch {
+    return void 0;
+  }
+}
+function formatSummaryIndex(c) {
+  return `${num(c.indexed)} indexed \xB7 ${num(c.skipped)} skipped \xB7 ${num(c.missingVectors)} missing vectors`;
+}
 function countPendingIndex(archiveDir, dbPath = getDbPath()) {
   if (!fs5.existsSync(dbPath)) return void 0;
   const db = openDatabase(dbPath, { readonly: true });
@@ -8132,7 +8200,8 @@ async function getIndexStats(dbPath, options = {}) {
       } : void 0,
       projectCount: projectCount.count,
       topProjects,
-      staleEmbeddings
+      staleEmbeddings,
+      summaryIndex: countSummaryIndex(db)
     };
   } finally {
     db.close();
@@ -8169,6 +8238,7 @@ function renderStats(ui, stats) {
   }
   ui.field("Without summaries", without);
   ui.sub("captions on search results; search works without them");
+  if (stats.summaryIndex) ui.field("Summary index", formatSummaryIndex(stats.summaryIndex));
   const stale = stats.staleEmbeddings ?? 0;
   const poison = stats.poisonConversations ?? 0;
   if (stale > 0 || poison > 0) {
@@ -26125,10 +26195,183 @@ function isRerankEnabled(flag) {
   return env === "1" || env === "true";
 }
 
+// src/summary-search.ts
+var SUMMARY_COLUMNS = "s.exchange_id AS id, s.archive_path, s.timestamp, s.decisions";
+function hitFromRow(row) {
+  return {
+    id: row.id,
+    archivePath: row.archive_path,
+    timestamp: row.timestamp,
+    decisions: row.decisions ? String(row.decisions).split("\n").filter(Boolean) : [],
+    distance: typeof row.distance === "number" ? row.distance : void 0
+  };
+}
+function searchSummaries(db, match, vector, filter, k) {
+  const fts = match === null ? [] : db.prepare(`
+    SELECT ${SUMMARY_COLUMNS}
+    FROM session_summaries_fts AS f
+    JOIN session_summaries AS s ON s.id = f.rowid
+    WHERE session_summaries_fts MATCH ?
+      AND s.exchange_id IS NOT NULL
+      ${filter.sql}
+    ORDER BY bm25(session_summaries_fts, 3.0, 1.0, 1.0)
+    LIMIT ?
+  `).all(match, ...filter.params, k).map(hitFromRow);
+  const vec = vector === void 0 ? [] : db.prepare(`
+    SELECT ${SUMMARY_COLUMNS}, vec_distance_l2(v.embedding, ?) AS distance
+    FROM session_summaries AS s
+    JOIN vec_session_summaries AS v ON v.id = s.archive_path
+    WHERE s.exchange_id IS NOT NULL
+      ${filter.sql}
+    ORDER BY distance ASC
+    LIMIT ?
+  `).all(vector, ...filter.params, k).map(hitFromRow);
+  return { fts, vec };
+}
+
+// src/summary-index.ts
+init_embeddings();
+var ANY_TAG = /<\/?[A-Za-z][^<>]*>/g;
+function sectionText(text, tag) {
+  const open = new RegExp(`<${tag}\\s*>`, "i").exec(text);
+  if (!open) return "";
+  const rest = text.slice(open.index + open[0].length);
+  const end = rest.search(/<\/?[A-Za-z]/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+function collapse(s) {
+  return s.replace(/\s+/g, " ").trim();
+}
+function parseSummary(text) {
+  const decisions = sectionText(text, "decisions").split("\n").map((line) => line.trim().replace(/^[-*] /, "").trim()).filter((line) => line.length > 0);
+  const changes = sectionText(text, "changes").trim();
+  const body = collapse(text.replace(ANY_TAG, " "));
+  let kind = "prose";
+  const trimmed = text.trim();
+  if (decisions.length > 0 || changes.length > 0) kind = "structured";
+  else if (trimmed.startsWith("Same session as")) kind = "pointer";
+  else if (trimmed.startsWith("Trivial conversation")) kind = "trivial";
+  return { kind, decisions, changes, body };
+}
+
+// src/snippet.ts
+var STOP_WORDS = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "but",
+  "by",
+  "can",
+  "did",
+  "do",
+  "does",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "how",
+  "i",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "me",
+  "my",
+  "of",
+  "on",
+  "or",
+  "our",
+  "so",
+  "that",
+  "the",
+  "their",
+  "then",
+  "there",
+  "this",
+  "to",
+  "was",
+  "we",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "will",
+  "with",
+  "you",
+  "your"
+]);
+function queryTokens(query) {
+  const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((t) => t.length > 1 && !STOP_WORDS.has(t));
+  return [...new Set(tokens)];
+}
+var CONTEXT_BEFORE = 60;
+var LONG_TOKEN = 140;
+function buildSnippet(texts, query, max = 200) {
+  const flat = texts.map((t) => t.replace(/\s+/g, " ").trim());
+  const tokens = queryTokens(query);
+  for (const text of flat) {
+    const lower = text.toLowerCase();
+    let at = -1;
+    let length = 0;
+    for (const token of tokens) {
+      const i = lower.indexOf(token);
+      if (i !== -1 && (at === -1 || i < at)) {
+        at = i;
+        length = token.length;
+      }
+    }
+    if (at !== -1) return windowAt(text, length > LONG_TOKEN ? at : Math.max(0, at - CONTEXT_BEFORE), max);
+  }
+  return windowAt(flat[flat.length - 1] ?? "", 0, max);
+}
+function windowAt(text, start, max) {
+  const end = start + max;
+  return `${start > 0 ? "..." : ""}${text.slice(start, end)}${end < text.length ? "..." : ""}`;
+}
+
+// src/recency.ts
+var RECENCY_HALF_LIFE_DAYS = 90;
+var DEFAULT_RECENCY_WEIGHT = 0.05;
+var MAX_RECENCY_WEIGHT = 0.5;
+var DAY_MS = 864e5;
+function recencyWeight(env = process.env) {
+  const raw = env.EPISODIC_MEMORY_RECENCY_WEIGHT;
+  const value = raw === void 0 || raw.trim() === "" ? NaN : Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= MAX_RECENCY_WEIGHT ? value : DEFAULT_RECENCY_WEIGHT;
+}
+function recencyFactor(ageDays, weight) {
+  const age = Math.max(0, ageDays);
+  return 1 - weight * (1 - 0.5 ** (age / RECENCY_HALF_LIFE_DAYS));
+}
+function rankWithRecency(items, now, weight) {
+  if (weight === 0) return items.map((i) => i.row);
+  return items.map((item, index) => {
+    const age = (now.getTime() - new Date(item.timestamp).getTime()) / DAY_MS;
+    return { row: item.row, index, score: item.score * recencyFactor(Number.isFinite(age) ? age : 0, weight) };
+  }).sort((a, b2) => b2.score - a.score || a.index - b2.index).map((x2) => x2.row);
+}
+
 // src/search.ts
 import fs6 from "fs";
 import readline from "readline";
 var COLLAPSE_FANOUT = 3;
+var EXACT_SCAN_MAX = 2e4;
+var KNN_K_MAX = 4096;
+function normalizeRepo(repo) {
+  if (!repo.startsWith("/")) throw new Error(`repo must be an absolute path, got "${repo}"`);
+  const trimmed = repo.replace(/\/+$/, "");
+  return trimmed === "" ? void 0 : trimmed;
+}
 var RERANK_POOL = 50;
 var rerankUnavailable = false;
 async function tryRerank(query, passages) {
@@ -26142,27 +26385,33 @@ async function tryRerank(query, passages) {
     return null;
   }
 }
-function buildSearchFilters(options) {
+function buildSearchFilters(options, alias = "e") {
   const parts = [];
   const params = [];
   if (options.after) {
-    parts.push("e.timestamp >= ?");
+    parts.push(`${alias}.timestamp >= ?`);
     params.push(options.after);
   }
   if (options.before) {
-    parts.push("e.timestamp <= ?");
+    parts.push(`${alias}.timestamp <= ?`);
     params.push(options.before);
   }
   if (options.project) {
-    parts.push("e.project = ?");
+    parts.push(`${alias}.project = ?`);
     params.push(options.project);
   }
   if (options.session_id) {
-    parts.push("e.session_id = ?");
+    parts.push(`${alias}.session_id = ?`);
     params.push(options.session_id);
   }
+  if (options.repo) {
+    const cwd = `${alias}.cwd`;
+    parts.push(`(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`);
+    const wt = `${options.repo}__worktrees`;
+    params.push(options.repo, `${options.repo}/`, `${options.repo}0`, `${wt}/`, `${wt}0`);
+  }
   if (options.git_branch) {
-    parts.push("e.git_branch = ?");
+    parts.push(alias === "e" ? "e.git_branch = ?" : "s.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)");
     params.push(options.git_branch);
   }
   return {
@@ -26171,7 +26420,7 @@ function buildSearchFilters(options) {
   };
 }
 function hasMetadataFilters(options) {
-  return Boolean(options.project || options.session_id || options.git_branch);
+  return Boolean(options.project || options.session_id || options.git_branch || options.repo);
 }
 var EXCHANGE_SELECT_COLUMNS = `
         e.id,
@@ -26230,9 +26479,6 @@ function validateISODate(dateStr, paramName) {
     throw new Error(`Invalid ${paramName} date: "${dateStr}". Not a valid calendar date.`);
   }
 }
-function reciprocalRankFusion(lists, limit, k = 60) {
-  return reciprocalRankFusionScored(lists, limit, k).map((x2) => x2.row);
-}
 function reciprocalRankFusionScored(lists, limit, k = 60) {
   const scores = /* @__PURE__ */ new Map();
   const rowById = /* @__PURE__ */ new Map();
@@ -26244,65 +26490,14 @@ function reciprocalRankFusionScored(lists, limit, k = 60) {
   }
   return [...scores.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, limit).map(([id, score]) => ({ row: rowById.get(id), score }));
 }
-var STOP_WORDS = /* @__PURE__ */ new Set([
-  "a",
-  "an",
-  "and",
-  "are",
-  "as",
-  "at",
-  "be",
-  "but",
-  "by",
-  "can",
-  "did",
-  "do",
-  "does",
-  "for",
-  "from",
-  "had",
-  "has",
-  "have",
-  "how",
-  "i",
-  "if",
-  "in",
-  "into",
-  "is",
-  "it",
-  "its",
-  "me",
-  "my",
-  "of",
-  "on",
-  "or",
-  "our",
-  "so",
-  "that",
-  "the",
-  "their",
-  "then",
-  "there",
-  "this",
-  "to",
-  "was",
-  "we",
-  "were",
-  "what",
-  "when",
-  "where",
-  "which",
-  "who",
-  "why",
-  "will",
-  "with",
-  "you",
-  "your"
-]);
 function buildLexicalQuery(query) {
-  const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((t) => t.length > 1 && !STOP_WORDS.has(t));
-  const unique = [...new Set(tokens)];
-  return unique.length ? unique.map((t) => `"${t}"`).join(" OR ") : null;
+  const tokens = queryTokens(query);
+  return tokens.length ? tokens.map((t) => `"${t}"`).join(" OR ") : null;
+}
+function orderDecisions(decisions, query) {
+  const tokens = queryTokens(query);
+  const hits = (line) => tokens.some((t) => line.toLowerCase().includes(t));
+  return [...decisions.filter(hits), ...decisions.filter((d2) => !hits(d2))];
 }
 function passesMinScore(r, minScore) {
   return r.similarity === void 0 || r.similarity >= minScore;
@@ -26344,12 +26539,13 @@ function embeddingFallbackNote() {
   return embeddingFailure ? FALLBACK_NOTE : void 0;
 }
 async function searchConversations(query, options = {}) {
+  options = { ...options, repo: options.repo === void 0 ? void 0 : normalizeRepo(options.repo) };
   const { limit = 10, after, before } = options;
   let mode = options.mode ?? "both";
   const rerankOn = isRerankEnabled(options.rerank);
-  const collapse = options.collapse ?? true;
+  const collapse2 = options.collapse ?? true;
   const baseLimit = rerankOn ? Math.min(Math.max(limit * 5, 25), RERANK_POOL) : limit;
-  const retrieveLimit = collapse && !rerankOn ? baseLimit * COLLAPSE_FANOUT : baseLimit;
+  const retrieveLimit = collapse2 && !rerankOn ? baseLimit * COLLAPSE_FANOUT : baseLimit;
   if (after) validateISODate(after, "--after");
   if (before) validateISODate(before, "--before");
   let queryEmbedding;
@@ -26358,13 +26554,27 @@ async function searchConversations(query, options = {}) {
     if (!queryEmbedding) mode = "text";
   }
   const db = initDatabase();
-  let results = [];
   let queryVector;
+  let vecRows = [];
+  let textRows = [];
   const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+  const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
   if (mode === "vector" || mode === "both") {
     queryVector = Buffer.from(new Float32Array(queryEmbedding).buffer);
-    const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
-    const stmt = db.prepare(`
+    const scoped = options.repo === void 0 ? 0 : db.prepare(`
+      SELECT COUNT(*) AS n FROM exchanges AS e WHERE e.is_sidechain = 0 ${filterClause}
+    `).get(...filterParams).n;
+    vecRows = options.repo !== void 0 && scoped <= EXACT_SCAN_MAX ? db.prepare(`
+      SELECT
+        ${EXCHANGE_SELECT_COLUMNS},
+        vec_distance_l2(vec.embedding, ?) AS distance
+      FROM exchanges AS e
+      JOIN vec_exchanges AS vec ON vec.id = e.id
+      WHERE e.is_sidechain = 0
+        ${filterClause}
+      ORDER BY distance ASC
+      LIMIT ?
+    `).all(queryVector, ...filterParams, k).map((row) => ({ ...row, fromVector: true })) : db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         vec.distance
@@ -26375,19 +26585,11 @@ async function searchConversations(query, options = {}) {
         AND e.is_sidechain = 0
         ${filterClause}
       ORDER BY vec.distance ASC
-    `);
-    results = stmt.all(
-      queryVector,
-      k,
-      ...filterParams
-    ).map((row) => ({ ...row, fromVector: true }));
-    if (mode === "vector" && results.length > retrieveLimit) {
-      results = results.slice(0, retrieveLimit);
-    }
+    `).all(queryVector, options.repo === void 0 ? k : KNN_K_MAX, ...filterParams).slice(0, k).map((row) => ({ ...row, fromVector: true }));
   }
-  if (mode === "text" || mode === "both") {
-    const match = buildLexicalQuery(query);
-    const textResults = match === null ? [] : db.prepare(`
+  const match = mode === "vector" ? null : buildLexicalQuery(query);
+  if (match !== null) {
+    textRows = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         0 as distance
@@ -26399,20 +26601,41 @@ async function searchConversations(query, options = {}) {
       ORDER BY bm25(exchanges_fts, 2.0, 1.0)
       LIMIT ?
     `).all(match, ...filterParams, retrieveLimit);
-    if (mode === "both") {
-      const lists = [results, textResults];
-      results = reciprocalRankFusion(lists, retrieveLimit);
-      const textOnly = results.filter((row) => !row.fromVector);
-      if (textOnly.length > 0 && queryVector) {
-        const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
-        for (const row of textOnly) {
-          const hit = distanceStmt.get(queryVector, row.id);
-          row.distance = hit ? hit.distance : void 0;
-        }
-      }
-    } else {
-      results = textResults;
-    }
+  }
+  const summaries = searchSummaries(db, match, queryVector, buildSearchFilters(options, "s"), k);
+  const summaryById = /* @__PURE__ */ new Map();
+  for (const hit of [...summaries.vec, ...summaries.fts]) {
+    if (!summaryById.has(hit.id)) summaryById.set(hit.id, hit);
+  }
+  const lists = mode === "both" ? [summaries.fts, summaries.vec, vecRows, textRows] : mode === "text" ? [summaries.fts, textRows] : [summaries.vec, vecRows];
+  const fusedScored = reciprocalRankFusionScored(lists, retrieveLimit);
+  const rowById = /* @__PURE__ */ new Map();
+  for (const row of [...vecRows, ...textRows]) if (!rowById.has(row.id)) rowById.set(row.id, row);
+  const missing = fusedScored.map((f) => f.row.id).filter((id) => !rowById.has(id));
+  if (missing.length > 0) {
+    const hydrated = db.prepare(`
+      SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
+      WHERE e.id IN (${missing.map(() => "?").join(",")})
+    `).all(...missing);
+    for (const row of hydrated) rowById.set(row.id, row);
+  }
+  const ranked = rankWithRecency(
+    fusedScored.filter((f) => rowById.has(f.row.id)).map((f) => {
+      const row = rowById.get(f.row.id);
+      const summaryTs = summaryById.get(f.row.id)?.timestamp;
+      return { row, score: f.score, timestamp: summaryTs && summaryTs > row.timestamp ? summaryTs : row.timestamp };
+    }),
+    options.now ?? /* @__PURE__ */ new Date(),
+    recencyWeight()
+  );
+  let results = ranked;
+  if (mode === "both" && queryVector) {
+    const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
+    results = results.map((row) => {
+      if (row.fromVector) return row;
+      const hit = distanceStmt.get(queryVector, row.id);
+      return { ...row, distance: hit ? hit.distance : void 0 };
+    });
   }
   db.close();
   const mapped = results.map((row) => {
@@ -26422,15 +26645,22 @@ async function searchConversations(query, options = {}) {
     if (fs6.existsSync(summaryPath)) {
       summary = fs6.readFileSync(summaryPath, "utf-8").trim();
     }
-    const snippetText = exchange.userMessage.substring(0, 200).replace(/\s+/g, " ").trim();
-    const snippet = snippetText + (exchange.userMessage.length > 200 ? "..." : "");
-    const similarity = mode === "text" || typeof row.distance !== "number" ? void 0 : EMBEDDER.distanceToSimilarity(row.distance);
+    const tokens = queryTokens(query);
+    const exchangeMatches = tokens.some((t) => exchange.assistantMessage.toLowerCase().includes(t) || exchange.userMessage.toLowerCase().includes(t));
+    const summaryHit = summaryById.get(row.id);
+    const exchangeSimilarity = mode === "text" || typeof row.distance !== "number" ? void 0 : EMBEDDER.distanceToSimilarity(row.distance);
+    const summarySimilarity = summaryHit?.distance === void 0 ? void 0 : EMBEDDER.distanceToSimilarity(summaryHit.distance);
+    const similarity = exchangeSimilarity === void 0 ? summarySimilarity : summarySimilarity === void 0 ? exchangeSimilarity : Math.max(exchangeSimilarity, summarySimilarity);
+    const decisions = summaryHit?.decisions ?? (summary ? parseSummary(summary).decisions : []);
+    const ordered = orderDecisions(decisions, query);
+    const snippet = !exchangeMatches && ordered.length > 0 ? buildSnippet([ordered[0]], query) : buildSnippet([exchange.assistantMessage, exchange.userMessage], query);
     return {
       exchange,
       similarity,
       textOnly: mode === "both" && !row.fromVector,
       snippet,
-      summary
+      summary,
+      ...ordered.length > 0 ? { decisions: ordered } : {}
     };
   });
   let out = mapped;
@@ -26443,7 +26673,7 @@ Assistant: ${r.exchange.assistantMessage}`)) : null;
   if (scores) {
     out = out.map((r, i) => ({ r, score: scores[i] ?? -Infinity })).sort((a, b2) => b2.score - a.score).map((x2) => ({ ...x2.r, similarity: Number.isFinite(x2.score) ? sigmoid(x2.score) : 0 }));
   }
-  if (collapse) out = collapseBySession(out);
+  if (collapse2) out = collapseBySession(out);
   return out.slice(0, limit).map(({ textOnly: _textOnly, ...r }) => r);
 }
 async function countLines(filePath) {
@@ -26490,7 +26720,7 @@ function makeFileMetaCache() {
     }
   };
 }
-async function buildEmptyResultHint() {
+async function buildEmptyResultHint(options = {}) {
   let stats;
   try {
     const { getIndexStats: getIndexStats2 } = await Promise.resolve().then(() => (init_stats(), stats_exports));
@@ -26501,16 +26731,34 @@ async function buildEmptyResultHint() {
   if (stats.totalConversations === 0) {
     return "No conversations are indexed yet \u2014 the background sync may still be running (common right after install). Check progress with `episodic-memory status`, or index now with `episodic-memory sync`.";
   }
-  return void 0;
+  const hints = [];
+  if (options.repo) {
+    hints.push(`Nothing matched in ${options.repo} and its worktrees. To search every repo, drop \`repo\` (in /recall: --all-repos).`);
+  }
+  if (stats.summaryIndex && stats.summaryIndex.indexed === 0) {
+    hints.push("Session summaries are not indexed yet: run `episodic-memory index --summaries`.");
+  }
+  return hints.length ? hints.join(" ") : void 0;
 }
-async function formatResults(results) {
+function formatScope(repo) {
+  return repo ? `Scope: ${repo} and its worktrees
+
+` : "";
+}
+function formatDecisions(decisions, indent = "   ") {
+  if (!decisions || decisions.length === 0) return "";
+  return `${indent}Decisions:
+${decisions.slice(0, 3).map((d2) => `${indent}- ${d2}
+`).join("")}`;
+}
+async function formatResults(results, repo) {
   const note = embeddingFallbackNote();
   if (results.length === 0) {
     return note ? `No results found.
 
 ${note}` : "No results found.";
   }
-  let output = `Found ${results.length} relevant conversation${results.length > 1 ? "s" : ""}:
+  let output = `${formatScope(repo)}Found ${results.length} relevant conversation${results.length > 1 ? "s" : ""}:
 
 `;
   if (note) output += `${note}
@@ -26530,6 +26778,7 @@ ${note}` : "No results found.";
       output += `   ${result.summary}
 `;
     }
+    output += formatDecisions(result.decisions);
     output += `   "${result.snippet}"
 `;
     if (result.exchange.toolCalls && result.exchange.toolCalls.length > 0) {
@@ -26580,9 +26829,11 @@ async function searchMultipleConcepts(concepts, options = {}) {
       });
       const averageSimilarity = conceptSimilarities.reduce((sum, sim) => sum + sim, 0) / conceptSimilarities.length;
       const firstResult = results[0];
+      const decisions = results.find((r) => r.decisions)?.decisions;
       multiConceptResults.push({
         exchange: firstResult.exchange,
         snippet: firstResult.snippet,
+        ...decisions ? { decisions } : {},
         conceptSimilarities,
         averageSimilarity
       });
@@ -26591,7 +26842,7 @@ async function searchMultipleConcepts(concepts, options = {}) {
   multiConceptResults.sort((a, b2) => b2.averageSimilarity - a.averageSimilarity);
   return multiConceptResults.slice(0, limit);
 }
-async function formatMultiConceptResults(results, concepts) {
+async function formatMultiConceptResults(results, concepts, repo) {
   const note = embeddingFallbackNote();
   if (results.length === 0) {
     const none = `No conversations found matching all concepts: ${concepts.join(", ")}`;
@@ -26599,7 +26850,7 @@ async function formatMultiConceptResults(results, concepts) {
 
 ${note}` : none;
   }
-  let output = `Found ${results.length} conversation${results.length > 1 ? "s" : ""} matching all concepts [${concepts.join(" + ")}]:
+  let output = `${formatScope(repo)}Found ${results.length} conversation${results.length > 1 ? "s" : ""} matching all concepts [${concepts.join(" + ")}]:
 
 `;
   if (note) output += `${note}
@@ -26615,6 +26866,7 @@ ${note}` : none;
     const scores = result.conceptSimilarities.map((sim, i) => `${concepts[i]}: ${Math.round(sim * 100)}%`).join(", ");
     output += `   Concepts: ${scores}
 `;
+    output += formatDecisions(result.decisions);
     output += `   "${result.snippet}"
 `;
     if (result.exchange.toolCalls && result.exchange.toolCalls.length > 0) {
@@ -28289,6 +28541,7 @@ var SearchInputSchema = external_exports.object({
   project: external_exports.string().min(1).optional().describe("Filter by project name (exact match)"),
   session_id: external_exports.string().min(1).optional().describe("Filter by session ID (exact match)"),
   git_branch: external_exports.string().min(1).optional().describe("Filter by git branch name (exact match)"),
+  repo: external_exports.string().regex(/^\//, "repo must be an absolute path").optional().describe("Only this repo and its worktrees: absolute path of the main checkout"),
   min_score: external_exports.number().min(0).max(1).optional().describe("Drop semantic matches below this cosine similarity (0-1). Raises precision; ignored in text mode, which has no similarity."),
   rerank: external_exports.boolean().optional().describe("Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a reranker model on first use). Defaults to the EPISODIC_MEMORY_RERANK env switch."),
   all_exchanges: external_exports.boolean().optional().describe("Return every matching exchange instead of one per conversation (default: false). Single-concept searches only."),
@@ -28340,6 +28593,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             project: { type: "string", minLength: 1, description: "Filter by project name (exact match)" },
             session_id: { type: "string", minLength: 1, description: "Filter by session ID (exact match)" },
             git_branch: { type: "string", minLength: 1, description: "Filter by git branch name (exact match)" },
+            repo: { type: "string", pattern: "^/", description: "Only this repo and its worktrees: absolute path of the main checkout" },
             min_score: { type: "number", minimum: 0, maximum: 1, description: "Drop semantic matches below this cosine similarity (0-1); ignored in text mode" },
             rerank: { type: "boolean", description: "Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a model on first use)" },
             all_exchanges: { type: "boolean", description: "Return every matching exchange instead of one per conversation (default: false)" },
@@ -28394,24 +28648,27 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
+          repo: params.repo,
           minScore: params.min_score,
           rerank: params.rerank
         };
         const results = await searchMultipleConcepts(params.query, options);
-        const hint = results.length === 0 ? await buildEmptyResultHint() : void 0;
+        const scope = params.repo === void 0 ? void 0 : normalizeRepo(params.repo);
+        const hint = results.length === 0 ? await buildEmptyResultHint({ repo: scope }) : void 0;
         if (params.response_format === "json") {
           resultText = JSON.stringify(
             {
               results,
               count: results.length,
               concepts: params.query,
+              ...scope ? { scope } : {},
               ...hint ? { hint } : {}
             },
             null,
             2
           );
         } else {
-          resultText = await formatMultiConceptResults(results, params.query);
+          resultText = await formatMultiConceptResults(results, params.query, scope);
           if (hint) resultText += `
 
 \u{1F4A1} ${hint}`;
@@ -28425,29 +28682,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
+          repo: params.repo,
           minScore: params.min_score,
           rerank: params.rerank,
           collapse: !params.all_exchanges
         };
         const results = await searchConversations(params.query, options);
-        const hint = results.length === 0 ? await buildEmptyResultHint() : void 0;
+        const scope = params.repo === void 0 ? void 0 : normalizeRepo(params.repo);
+        const hint = results.length === 0 ? await buildEmptyResultHint({ repo: scope }) : void 0;
         if (params.response_format === "json") {
           resultText = JSON.stringify(
             {
               results: results.map((r) => ({
                 exchange: r.exchange,
                 similarity: r.similarity,
-                snippet: r.snippet
+                snippet: r.snippet,
+                ...r.decisions ? { decisions: r.decisions } : {}
               })),
               count: results.length,
               mode: params.mode,
+              ...scope ? { scope } : {},
               ...hint ? { hint } : {}
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = await formatResults(results, scope);
           if (hint) resultText += `
 
 \u{1F4A1} ${hint}`;

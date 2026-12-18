@@ -7,6 +7,10 @@ export interface SearchOptions {
     project?: string;
     session_id?: string;
     git_branch?: string;
+    /** absolute repo path: matches cwd equal to it, under it, or under `{repo}__worktrees/` */
+    repo?: string;
+    /** clock for recency; tests pin it, callers leave it unset */
+    now?: Date;
     /** drop matches below this cosine similarity (0-1); text mode has none, so it is unaffected */
     minScore?: number;
     /** rerank a larger candidate pool with a cross-encoder; undefined → EPISODIC_MEMORY_RERANK env */
@@ -14,6 +18,11 @@ export interface SearchOptions {
     /** one result per conversation (its best-ranked exchange); default true */
     collapse?: boolean;
 }
+/**
+ * Validate and normalize a `repo` filter: it must be absolute; trailing
+ * slashes are dropped and `/` alone means no filter (undefined).
+ */
+export declare function normalizeRepo(repo: string): string | undefined;
 /**
  * Convert an L2 (Euclidean) distance from sqlite-vec into a cosine similarity.
  *
@@ -65,9 +74,15 @@ export declare function searchConversations(query: string, options?: SearchOptio
  * Returns undefined when the index has content (a real no-match) or when stats
  * can't be read. An empty index covers both no-DB and freshly-installed states.
  */
-export declare function buildEmptyResultHint(): Promise<string | undefined>;
+export declare function buildEmptyResultHint(options?: {
+    repo?: string;
+}): Promise<string | undefined>;
+/** `Scope: …` header line for a repo-scoped result list, or nothing. */
+export declare function formatScope(repo: string | undefined): string;
+/** Up to three decision lines under a `Decisions:` label, or nothing. */
+export declare function formatDecisions(decisions: string[] | undefined, indent?: string): string;
 export declare function formatResults(results: Array<SearchResult & {
     summary?: string;
-}>): Promise<string>;
+}>, repo?: string): Promise<string>;
 export declare function searchMultipleConcepts(concepts: string[], options?: Omit<SearchOptions, 'mode'>): Promise<MultiConceptResult[]>;
-export declare function formatMultiConceptResults(results: MultiConceptResult[], concepts: string[]): Promise<string>;
+export declare function formatMultiConceptResults(results: MultiConceptResult[], concepts: string[], repo?: string): Promise<string>;

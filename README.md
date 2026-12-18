@@ -160,6 +160,7 @@ episodic-memory sync
 
 # Index conversations manually
 episodic-memory index --cleanup
+episodic-memory index --summaries   # index every session summary now (sync does up to 500 per run)
 
 # Search conversations
 episodic-memory search "React Router authentication"
@@ -167,6 +168,8 @@ episodic-memory search --text "a1b2c3d4 parseManifest"   # keywords only
 episodic-memory search --after 2025-09-01 "refactoring"
 episodic-memory search --project my-app "auth flow"
 episodic-memory search --git-branch feature/login "validation"
+episodic-memory search --repo ~/src/my-app "auth flow"   # this repo and its worktrees only (absolute path)
+episodic-memory search --text -- -dash-leading-query     # everything after -- is the query
 episodic-memory search --min-score 0.7 "auth flow"   # drop weak semantic matches
 episodic-memory search --all-exchanges "auth flow"   # every matching exchange, not one per conversation
 
@@ -375,10 +378,15 @@ Common operations:
 - `--cleanup` - Index all unprocessed conversations
 - `--verify` - Check index health
 - `--repair` - Fix detected issues
+- `--summaries` - Index every session summary (decisions and changes) into its own search tables. It takes the sync lock and prints progress. Each sync already indexes up to 500 summaries, newest first, so you only need this to catch up at once.
 
 ### `episodic-memory search`
 
 Search indexed conversations using semantic similarity and keyword (BM25) ranking. See `episodic-memory search --help` for full options.
+
+- **Session summaries count.** Each session's summary is searched too. A session whose summary decisions match ranks high even if no single message does, and results print up to three `Decisions:` lines.
+- **`--repo PATH`** keeps results to one repo: sessions whose working directory is `PATH`, a folder under it, or a worktree under `PATH__worktrees/`. The path must be absolute. Output starts with a `Scope:` line.
+- **Recent work ranks a little higher.** A year-old match can lose to a week-old one at most two places below it. Set `EPISODIC_MEMORY_RECENCY_WEIGHT` (0 to 0.5, default 0.05); `0` turns it off.
 
 ### `episodic-memory show`
 
@@ -412,7 +420,7 @@ open output.html
 2. **Parse** - Extracts user-agent exchanges from Claude Code JSONL or Codex rollout JSONL
 3. **Embed** - Generates vector embeddings using Transformers.js (local, offline)
 4. **Index** - Stores in SQLite with sqlite-vec for fast similarity search
-5. **Search** - Hybrid search: vector similarity and BM25 keyword ranking (SQLite FTS5), fused with reciprocal rank fusion; one result per conversation by default
+5. **Search** - Hybrid search: vector similarity and BM25 keyword ranking (SQLite FTS5) over exchanges and session summaries, fused with reciprocal rank fusion and a small recency term; one result per conversation by default
 
 ## Excluding Conversations
 
@@ -471,7 +479,8 @@ Search indexed conversations using semantic similarity and keyword (BM25) rankin
 - `session_id` (string, optional): Filter by session ID (exact match)
 - `all_exchanges` (boolean, optional): Return every matching exchange instead of one per conversation (default: false)
 - `git_branch` (string, optional): Filter by git branch name (exact match)
-- `response_format` ('markdown' | 'json'): Output format (default: 'markdown')
+- `repo` (string, optional): Absolute path of a repo's main checkout. Only sessions in that repo, its subfolders and its `{repo}__worktrees/` are searched. A relative path is rejected; `/` means no filter. JSON output then carries `scope`
+- `response_format` ('markdown' | 'json'): Output format (default: 'markdown'). JSON results carry `decisions` when the session summary has any
 
 #### `read`
 
@@ -520,7 +529,7 @@ EPISODIC_MEMORY_TEST_TIMEOUT_MS=180000 npm test
 
 ### Retrieval eval
 
-`scripts/eval-search/run.ts` measures search quality: R@5, R@10 and MRR of the gold conversation, per dev / held-out split (fixed by question id) and per question kind. Questions are JSONL lines `{"qid","kind","query","gold_session"}`. Keep a question set built from a real archive in `.eval/` (gitignored); `scripts/eval-search/fixture/` holds a small synthetic set used by the tests. Run it against a copy of the index, never the live one, because opening a database runs migrations:
+`scripts/eval-search/run.ts` measures search quality: R@5, R@10 and MRR of the gold conversation, per dev / held-out split (fixed by question id) and per question kind. Questions are JSONL lines `{"qid","kind","query","gold_session"}`, plus an optional absolute `repo` that scopes that question's search. Keep a question set built from a real archive in `.eval/` (gitignored); `scripts/eval-search/fixture/` holds a small synthetic set used by the tests. Run it against a copy of the index, never the live one, because opening a database runs migrations:
 
 ```bash
 EPISODIC_MEMORY_DB_PATH=/path/to/copy/db.sqlite npx tsx scripts/eval-search/run.ts \

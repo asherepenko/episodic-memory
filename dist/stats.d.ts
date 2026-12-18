@@ -1,3 +1,4 @@
+import type Database from 'better-sqlite3';
 import { type Ui } from './cli-ui.js';
 export interface IndexStats {
     totalConversations: number;
@@ -20,7 +21,17 @@ export interface IndexStats {
     poisonConversations?: number;
     /** archived transcripts sync has not indexed yet; populated by the CLI layer */
     pendingIndex?: number;
+    /** summary search index: rows, files deliberately skipped, rows with no vector */
+    summaryIndex?: SummaryIndexCounts;
 }
+export interface SummaryIndexCounts {
+    indexed: number;
+    skipped: number;
+    missingVectors: number;
+}
+/** Undefined when the database predates the summary tables. */
+export declare function countSummaryIndex(db: Database.Database): SummaryIndexCounts | undefined;
+export declare function formatSummaryIndex(c: SummaryIndexCounts): string;
 /**
  * Archived transcripts that the next sync would index: no indexed_files row,
  * or modified since. Uses the same rule as sync, so 0 means search covers the

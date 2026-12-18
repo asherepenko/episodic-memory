@@ -11,7 +11,7 @@ npm run test:watch
 
 **Entry points**
 - `cli/episodic-memory.mjs` → `dist/cli/episodic-memory.js`: unified CLI (`sync`, `search`, `show`, `stats`, `verify`, `backfill`, `doctor`). Also indexed as `episodic-memory-search`, `episodic-memory-mcp-server`, `episodic-memory-index`.
-- `cli/mcp-server.mjs` → `dist/cli/mcp-server-wrapper.js` → `dist/mcp-server.js`: MCP server (`search_conversations`, `show_conversation`). Stderr is redirected so it never corrupts stdout.
+- `cli/mcp-server.mjs` → `dist/cli/mcp-server-wrapper.js` → `dist/mcp-server.js`: MCP server (`search`, `read`). Stderr is redirected so it never corrupts stdout.
 - `cli/*.mjs` are thin spawn shims pinned by `package.json` `bin`. All logic is TypeScript in `src/`, compiled to `dist/`.
 
 ## Layout
@@ -21,6 +21,8 @@ src/
   types.ts paths.ts constants.ts          # types, all path resolution, schema versions
   parser.ts indexer.ts                    # JSONL → exchanges → SQLite
   search.ts reranker.ts embeddings.ts     # vector / BM25 / concept search, opt-in cross-encoder rerank
+  summary-index.ts summary-search.ts      # session summaries: parse + reconcile into tables; summary FTS + exact vector lists
+  snippet.ts recency.ts search-args.ts    # query tokens and snippets; recency factor; `search` CLI argument parser
   embedding-migration.ts                  # EMBEDDING_VERSION + re-embedding
   summarizer.ts codex-summarizer.ts       # summaries: Claude conversations via Anthropic, Codex via `codex app-server`
   dedup.ts summary-sentinel.ts            # near-duplicate summary collapse; reads `<session>-summary.txt`
@@ -57,7 +59,9 @@ test/                                     # real SQLite, no mocks
 - `EPISODIC_MEMORY_TEST_TIMEOUT_MS` raises the timeout (raise-only); use on cold-cache runs, e.g. `180000`.
 
 **Database**
-- SQLite + sqlite-vec; tables `exchanges`, `tool_calls` (cascade FK), `embeddings`. 384-dim vectors.
+- SQLite + sqlite-vec; tables `exchanges`, `tool_calls` (cascade FK), `exchanges_fts` (FTS5, trigger-synced), `vec_exchanges` (vec0). 384-dim vectors.
+- Session summaries: `session_summaries` (+ `session_summaries_fts`, `vec_session_summaries` keyed by `archive_path`) and `session_summary_skips` (path, mtime, reason). `initDatabase` only creates them empty; `indexSummaries` (`src/summary-index.ts`) is their only writer, run under the sync lock by each sync (≤ 500 embeddings) and by `index --summaries`. It also creates `idx_exchanges_cwd`.
+- Rollback to 1.13.x needs nothing: older versions ignore the new tables. To drop them, load sqlite-vec first (vec0 tables need it) and run `DROP TABLE IF EXISTS vec_session_summaries; DROP TABLE IF EXISTS session_summaries_fts; DROP TABLE IF EXISTS session_summaries; DROP TABLE IF EXISTS session_summary_skips; DROP INDEX IF EXISTS idx_exchanges_cwd`.
 - `exchanges.embedding_version` per row; stale rows are re-embedded in batches (`EPISODIC_MEMORY_MIGRATION_BATCH`, default 500) under `.embedding-migration.lock`. Any change to the embedding pipeline (model, dtype, prefix, pooling, normalization, truncation) → **bump `EMBEDDING_VERSION`**.
 - `indexed_files(archive_path, mtime_ms, exchange_count)` is the completeness ledger: sync indexes any archived file with no row or a newer mtime, so a crashed sync heals on the next run. Seeded from `exchanges` on first creation. `stats` shows the pending count as "Waiting to index".
 
@@ -98,6 +102,7 @@ test/                                     # real SQLite, no mocks
 | `EPISODIC_MEMORY_EMBED_THREADS` | ONNX intra-op threads; default `max(1, min(4, cores/2))`. No vector change |
 | `EPISODIC_MEMORY_EMBED_MODEL` | Encoder key: `multilingual-e5-small` (default) or `bge-small-en`. Changing it means a new `EMBEDDING_VERSION` |
 | `EPISODIC_MEMORY_MIGRATION_BATCH` | Rows per re-embedding batch (default 500) |
+| `EPISODIC_MEMORY_RECENCY_WEIGHT` | Most a fused score can lose to age, 0–0.5 (default 0.05, `0` = off); half-life 90 days |
 | `EPISODIC_MEMORY_RERANK` / `EPISODIC_MEMORY_RERANK_MODEL` | `1` enables cross-encoder rerank; model default `Xenova/bge-reranker-base` |
 | `EPISODIC_MEMORY_DEDUP` / `EPISODIC_MEMORY_DEDUP_THRESHOLD` | `0` disables summary dedup; cosine cutoff default 0.95 |
 | `EPISODIC_MEMORY_RETRY_ALL` | Truthy: re-queue conversations marked `poison` for summary |
