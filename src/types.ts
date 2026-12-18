@@ -47,11 +47,15 @@ export interface SearchResult {
   exchange: ConversationExchange;
   similarity: number;
   snippet: string;
+  /** decision lines from the session summary, query-matching lines first */
+  decisions?: string[];
+  summary?: string;
 }
 
 export interface MultiConceptResult {
   exchange: ConversationExchange;
   snippet: string;
+  decisions?: string[];
   conceptSimilarities: number[];
   averageSimilarity: number;
 }

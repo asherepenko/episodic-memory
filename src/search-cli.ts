@@ -1,7 +1,7 @@
 import { createUi, plural, tildify, truncateMiddle, type Ui } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
 import type { ConversationExchange } from './types.js';
-import { searchConversations, formatResults, searchMultipleConcepts, formatMultiConceptResults, buildEmptyResultHint, SearchOptions } from './search.js';
+import { searchConversations, formatResults, searchMultipleConcepts, formatMultiConceptResults, formatDecisions, buildEmptyResultHint, SearchOptions } from './search.js';
 
 const args = process.argv.slice(2);
 
@@ -108,10 +108,12 @@ const ui = createUi();
 const SNIPPET_WIDTH = 100;
 
 /** One numbered result block: project, date, score, dim snippet, dim location. */
-function renderResult(ui: Ui, index: number, exchange: ConversationExchange, score: string | undefined, snippet: string): void {
+function renderResult(ui: Ui, index: number, exchange: ConversationExchange, score: string | undefined, snippet: string, decisions?: string[]): void {
   const date = new Date(exchange.timestamp).toISOString().split('T')[0];
   const label = truncateMiddle(`${index + 1}. ${fullProjectName(exchange.project)}`, 44);
   ui.line(`  ${ui.paint('bold', label.padEnd(44))} ${date}${score ? `  ${score}` : ''}`);
+  const shown = formatDecisions(decisions, '     ');
+  if (shown) shown.trimEnd().split('\n').forEach(line => ui.line(line));
   const flat = snippet.replace(/\s+/g, ' ').trim();
   if (flat) ui.line(`     ${ui.paint('dim', truncateMiddle(flat, SNIPPET_WIDTH))}`);
   ui.sub(`${truncateMiddle(tildify(exchange.archivePath), 90)}:${exchange.lineStart}-${exchange.lineEnd}`);
@@ -144,7 +146,7 @@ if (queries.length > 1) {
         ui.line();
         results.forEach((r, i) => {
           const scores = r.conceptSimilarities.map((sim, j) => `${queries[j]}: ${Math.round(sim * 100)}%`).join(', ');
-          renderResult(ui, i, r.exchange, `${Math.round(r.averageSimilarity * 100)}% avg`, r.snippet);
+          renderResult(ui, i, r.exchange, `${Math.round(r.averageSimilarity * 100)}% avg`, r.snippet, r.decisions);
           ui.line(`     ${ui.paint('dim', scores)}`);
         });
       })
@@ -178,7 +180,7 @@ if (queries.length > 1) {
         ui.heading(`${plural(results.length, 'result')} for "${queries[0]}"`);
         ui.line();
         results.forEach((r, i) => {
-          renderResult(ui, i, r.exchange, r.similarity !== undefined ? `${Math.round(r.similarity * 100)}% match` : undefined, r.snippet);
+          renderResult(ui, i, r.exchange, r.similarity !== undefined ? `${Math.round(r.similarity * 100)}% match` : undefined, r.snippet, r.decisions);
         });
       })
     : searchConversations(queries[0], options).then(async results => {

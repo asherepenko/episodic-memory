@@ -1,0 +1,160 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type Database from 'better-sqlite3';
+import { initDatabase } from '../src/db.js';
+import { initEmbeddings, generatePassageEmbedding, EMBEDDING_VERSION } from '../src/embeddings.js';
+import {
+  searchConversations,
+  formatResults,
+  formatMultiConceptResults,
+  searchMultipleConcepts,
+} from '../src/search.js';
+import { suppressConsole } from './test-utils.js';
+
+interface SessionSeed {
+  name: string;
+  user: string;
+  assistant: string;
+  decisions?: string[];
+  changes?: string;
+  ts?: string;
+  cwd?: string;
+  project?: string;
+}
+
+describe('summary search', () => {
+  let dir: string;
+  let db: Database.Database;
+  let restore: () => void;
+
+  const archive = (name: string) => path.join(dir, 'archive', 'proj', `${name}.jsonl`);
+  const vec = async (text: string) => Buffer.from(new Float32Array(await generatePassageEmbedding(text)).buffer);
+
+  async function seedSession(s: SessionSeed): Promise<void> {
+    fs.mkdirSync(path.dirname(archive(s.name)), { recursive: true });
+    fs.writeFileSync(archive(s.name), '');
+    const id = `ex-${s.name}`;
+    const ts = s.ts ?? '2026-01-01T00:00:00.000Z';
+    db.prepare(`INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path,
+      line_start, line_end, is_sidechain, session_id, cwd, embedding_version) VALUES (?, ?, ?, ?, ?, ?, 1, 2, 0, ?, ?, ?)`)
+      .run(id, s.project ?? 'proj', ts, s.user, s.assistant, archive(s.name), `sess-${s.name}`, s.cwd ?? '/repo/main', EMBEDDING_VERSION);
+    db.prepare('INSERT INTO vec_exchanges (id, embedding) VALUES (?, ?)').run(id, await vec(`${s.user}\n${s.assistant}`));
+    if (!s.decisions) return;
+    const decisions = s.decisions.join('\n');
+    const changes = s.changes ?? '';
+    const text = `<changes>${changes}</changes>\n<decisions>${s.decisions.map(d => `- ${d}`).join('\n')}</decisions>`;
+    fs.writeFileSync(archive(s.name).replace('.jsonl', '-summary.txt'), text);
+    db.prepare(`INSERT INTO session_summaries (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+      .run(archive(s.name), id, `sess-${s.name}`, s.project ?? 'proj', s.cwd ?? '/repo/main', ts, decisions, changes, `${changes} ${decisions}`);
+    db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)')
+      .run(archive(s.name), await vec(`Decisions: ${decisions}\n\nChanges: ${changes}`));
+  }
+
+  async function seedPair(): Promise<void> {
+    await seedSession({
+      name: 'x',
+      user: 'what should we have for lunch today',
+      assistant: 'a sandwich sounds good',
+      decisions: ['Use tabs in the config file', 'Worktrees live in the sibling repo__worktrees folder'],
+      changes: 'Moved files around.',
+    });
+    await seedSession({
+      name: 'y',
+      user: 'how do I run the database migration',
+      assistant: 'run the migrate script against staging',
+      decisions: ['Migrations run before deploy'],
+    });
+  }
+
+  beforeAll(async () => {
+    await initEmbeddings();
+  }, 120_000);
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'em-sum-search-'));
+    process.env.TEST_DB_PATH = path.join(dir, 'test.db');
+    process.env.EPISODIC_MEMORY_CONFIG_DIR = path.join(dir, 'config');
+    db = initDatabase();
+    restore = suppressConsole();
+  });
+
+  afterEach(() => {
+    restore();
+    db.close();
+    delete process.env.TEST_DB_PATH;
+    delete process.env.EPISODIC_MEMORY_CONFIG_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('fusion', () => {
+    for (const mode of ['both', 'text', 'vector'] as const) {
+      it(`fusion: a session matched only by its summary decisions ranks first in ${mode} mode`, async () => {
+        await seedPair();
+        const results = await searchConversations('worktrees location', { mode, limit: 5 });
+        expect(results[0].exchange.archivePath).toBe(archive('x'));
+        expect(results[0].decisions).toEqual([
+          'Worktrees live in the sibling repo__worktrees folder',
+          'Use tabs in the config file',
+        ]);
+      }, 60_000);
+    }
+
+    it('fusion: a summary hit adds to an exchange hit on the same exchange', async () => {
+      await seedSession({
+        name: 'both',
+        user: 'where should the worktrees for this rather large repository layout finally go',
+        assistant: 'next to the repo',
+        decisions: ['Worktrees live next to the repo'],
+      });
+      await seedSession({ name: 'exonly', user: 'worktrees worktrees', assistant: 'worktrees' });
+      const results = await searchConversations('worktrees', { mode: 'text', limit: 5 });
+      expect(results.map(r => r.exchange.archivePath)).toEqual([archive('both'), archive('exonly')]);
+    }, 60_000);
+
+    it('fusion: similarity takes the larger of the summary and exchange similarity', async () => {
+      await seedPair();
+      const results = await searchConversations('worktrees location', { mode: 'vector', limit: 5 });
+      const x = results.find(r => r.exchange.archivePath === archive('x'))!;
+      const y = results.find(r => r.exchange.archivePath === archive('y'))!;
+      expect(x.similarity).toBeGreaterThan(y.similarity);
+    }, 60_000);
+
+    it('fusion: minScore above the summary similarity drops the summary hit', async () => {
+      await seedPair();
+      const results = await searchConversations('worktrees location', { mode: 'vector', limit: 5, minScore: 0.999 });
+      expect(results).toEqual([]);
+    }, 60_000);
+  });
+
+  describe('output', () => {
+    it('output: text printers show up to three Decisions lines and JSON keeps them all', async () => {
+      await seedSession({
+        name: 'many',
+        user: 'plan the worktrees layout',
+        assistant: 'ok',
+        decisions: ['worktrees one', 'worktrees two', 'worktrees three', 'worktrees four'],
+        changes: 'x'.repeat(400),
+      });
+      const results = await searchConversations('worktrees', { mode: 'text', limit: 5 });
+      expect(results[0].decisions).toHaveLength(4);
+      const text = await formatResults(results);
+      expect(text).toContain('   Decisions:\n   - worktrees one\n   - worktrees two\n   - worktrees three\n');
+      expect(text).not.toContain('worktrees four');
+      expect(JSON.parse(JSON.stringify(results))[0].decisions).toHaveLength(4);
+
+      const multi = await searchMultipleConcepts(['worktrees', 'layout'], { limit: 5 });
+      expect(multi.length).toBeGreaterThan(0);
+      const multiText = await formatMultiConceptResults(multi, ['worktrees', 'layout']);
+      expect(multiText).toContain('   Decisions:\n   - worktrees one\n');
+    }, 60_000);
+
+    it('output: a result without decisions prints no Decisions line', async () => {
+      await seedSession({ name: 'plain', user: 'worktrees question', assistant: 'answer' });
+      const text = await formatResults(await searchConversations('worktrees', { mode: 'text', limit: 5 }));
+      expect(text).not.toContain('Decisions:');
+    }, 60_000);
+  });
+});

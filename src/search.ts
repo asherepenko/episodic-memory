@@ -3,6 +3,8 @@ import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding, EMBEDDER, EmbeddingUnavailableError } from './embeddings.js';
 import { SearchResult, ConversationExchange, MultiConceptResult } from './types.js';
 import { rerankScores, isRerankEnabled } from './reranker.js';
+import { searchSummaries, SummaryHit } from './summary-search.js';
+import { parseSummary } from './summary-index.js';
 import fs from 'fs';
 import readline from 'readline';
 
@@ -48,27 +50,28 @@ async function tryRerank(query: string, passages: string[]): Promise<number[] | 
  * by the optional time and metadata filters. Bound parameters keep us
  * safe from SQL injection without regex-based input scrubbing.
  */
-function buildSearchFilters(options: SearchOptions): { sql: string; params: unknown[] } {
+function buildSearchFilters(options: SearchOptions, alias: 'e' | 's' = 'e'): { sql: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
   if (options.after) {
-    parts.push('e.timestamp >= ?');
+    parts.push(`${alias}.timestamp >= ?`);
     params.push(options.after);
   }
   if (options.before) {
-    parts.push('e.timestamp <= ?');
+    parts.push(`${alias}.timestamp <= ?`);
     params.push(options.before);
   }
   if (options.project) {
-    parts.push('e.project = ?');
+    parts.push(`${alias}.project = ?`);
     params.push(options.project);
   }
   if (options.session_id) {
-    parts.push('e.session_id = ?');
+    parts.push(`${alias}.session_id = ?`);
     params.push(options.session_id);
   }
   if (options.git_branch) {
-    parts.push('e.git_branch = ?');
+    // session_summaries has no branch column; a summary carries its mapped exchange's branch.
+    parts.push(alias === 'e' ? 'e.git_branch = ?' : 's.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)');
     params.push(options.git_branch);
   }
   return {
@@ -210,6 +213,14 @@ export function buildLexicalQuery(query: string): string | null {
   return unique.length ? unique.map(t => `"${t}"`).join(' OR ') : null;
 }
 
+/** Decision lines that contain a query token first, each group in its original order. */
+function orderDecisions(decisions: string[], query: string): string[] {
+  const tokens = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
+    .filter(t => t.length > 1 && !STOP_WORDS.has(t));
+  const hits = (line: string) => tokens.some(t => line.toLowerCase().includes(t));
+  return [...decisions.filter(hits), ...decisions.filter(d => !hits(d))];
+}
+
 /** A result with a known similarity must reach `minScore`; one without (text mode) passes. */
 export function passesMinScore(r: { similarity?: number }, minScore: number): boolean {
   return r.similarity === undefined || r.similarity >= minScore;
@@ -291,19 +302,18 @@ export async function searchConversations(
 
   const db = initDatabase();
 
-  let results: any[] = [];
   let queryVector: Buffer | undefined;
+  let vecRows: any[] = [];
+  let textRows: any[] = [];
 
   const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+  // vec0 applies KNN before WHERE, so when extra metadata filters are active
+  // we ask for more candidates than `limit` and trim afterwards.
+  const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
 
   if (mode === 'vector' || mode === 'both') {
-    // Vector similarity search.
-    // vec0 applies KNN before WHERE, so when extra metadata filters are
-    // active we ask for more candidates than `limit` and trim afterwards.
     queryVector = Buffer.from(new Float32Array(queryEmbedding!).buffer);
-    const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
-
-    const stmt = db.prepare(`
+    vecRows = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         vec.distance
@@ -314,24 +324,13 @@ export async function searchConversations(
         AND e.is_sidechain = 0
         ${filterClause}
       ORDER BY vec.distance ASC
-    `);
-
-    results = stmt.all(
-      queryVector,
-      k,
-      ...filterParams
-    ).map((row: any) => ({ ...row, fromVector: true }));
-    // In 'both' mode keep the full candidate list for rank fusion below; only
-    // trim for vector-only mode.
-    if (mode === 'vector' && results.length > retrieveLimit) {
-      results = results.slice(0, retrieveLimit);
-    }
+    `).all(queryVector, k, ...filterParams).map((row: any) => ({ ...row, fromVector: true }));
   }
 
-  if (mode === 'text' || mode === 'both') {
+  const match = mode === 'vector' ? null : buildLexicalQuery(query);
+  if (match !== null) {
     // Lexical search: BM25 over the FTS5 index, user side weighted double.
-    const match = buildLexicalQuery(query);
-    const textResults = match === null ? [] : db.prepare(`
+    textRows = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         0 as distance
@@ -343,25 +342,44 @@ export async function searchConversations(
       ORDER BY bm25(exchanges_fts, 2.0, 1.0)
       LIMIT ?
     `).all(match, ...filterParams, retrieveLimit);
+  }
 
-    if (mode === 'both') {
-      // Fuse the vector and text rankings (vector first = higher authority on
-      // ties) instead of just appending text matches after every vector hit.
-      const lists = [results as Array<{ id: string }>, textResults as Array<{ id: string }>];
-      results = reciprocalRankFusion(lists, retrieveLimit);
-      // Text-only hits were selected with a placeholder distance; give them
-      // their real one from the stored vector so the shown % is honest.
-      const textOnly = results.filter((row: any) => !row.fromVector);
-      if (textOnly.length > 0 && queryVector) {
-        const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
-        for (const row of textOnly as any[]) {
-          const hit = distanceStmt.get(queryVector, row.id) as { distance: number } | undefined;
-          row.distance = hit ? hit.distance : undefined;
-        }
-      }
-    } else {
-      results = textResults;
-    }
+  const summaries = searchSummaries(db, match, queryVector, buildSearchFilters(options, 's'), k);
+  const summaryById = new Map<string, SummaryHit>();
+  for (const hit of [...summaries.vec, ...summaries.fts]) {
+    if (!summaryById.has(hit.id)) summaryById.set(hit.id, hit);
+  }
+
+  // Lists in authority order; a summary hit and an exchange hit on the same
+  // exchange add their scores because summary hits are keyed by exchange id.
+  const lists: Array<Array<{ id: string }>> = mode === 'both'
+    ? [summaries.fts, summaries.vec, vecRows, textRows]
+    : mode === 'text' ? [summaries.fts, textRows] : [summaries.vec, vecRows];
+  const fused = reciprocalRankFusion(lists, retrieveLimit);
+
+  // The exchange row carries the display data; vector rows first so a real
+  // distance survives. Summary-only hits load their mapped exchange.
+  const rowById = new Map<string, any>();
+  for (const row of [...vecRows, ...textRows]) if (!rowById.has(row.id)) rowById.set(row.id, row);
+  const missing = fused.map(r => r.id).filter(id => !rowById.has(id));
+  if (missing.length > 0) {
+    const hydrated = db.prepare(`
+      SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
+      WHERE e.id IN (${missing.map(() => '?').join(',')})
+    `).all(...missing) as any[];
+    for (const row of hydrated) rowById.set(row.id, row);
+  }
+  let results: any[] = fused.map(r => rowById.get(r.id)).filter(Boolean);
+
+  if (mode === 'both' && queryVector) {
+    // Hits outside the exchange vector list get their real stored distance so
+    // the shown % is honest.
+    const distanceStmt = db.prepare(`SELECT vec_distance_l2(embedding, ?) AS distance FROM vec_exchanges WHERE id = ?`);
+    results = results.map((row: any) => {
+      if (row.fromVector) return row;
+      const hit = distanceStmt.get(queryVector, row.id) as { distance: number } | undefined;
+      return { ...row, distance: hit ? hit.distance : undefined };
+    });
   }
 
   db.close();
@@ -382,15 +400,24 @@ export async function searchConversations(
     const snippetText = exchange.userMessage.substring(0, 200).replace(/\s+/g, ' ').trim();
     const snippet = snippetText + (exchange.userMessage.length > 200 ? '...' : '');
 
-    const similarity = mode === 'text' || typeof row.distance !== 'number'
+    const summaryHit = summaryById.get(row.id);
+    const exchangeSimilarity = mode === 'text' || typeof row.distance !== 'number'
       ? undefined
       : EMBEDDER.distanceToSimilarity(row.distance);
+    const summarySimilarity = summaryHit?.distance === undefined
+      ? undefined
+      : EMBEDDER.distanceToSimilarity(summaryHit.distance);
+    const similarity = exchangeSimilarity === undefined ? summarySimilarity
+      : summarySimilarity === undefined ? exchangeSimilarity
+      : Math.max(exchangeSimilarity, summarySimilarity);
+    const decisions = summaryHit?.decisions ?? (summary ? parseSummary(summary).decisions : []);
     return {
       exchange,
       similarity,
       textOnly: mode === 'both' && !row.fromVector,
       snippet,
-      summary
+      summary,
+      ...(decisions.length > 0 ? { decisions: orderDecisions(decisions, query) } : {}),
     } as SearchResult & { summary?: string; textOnly?: boolean };
   });
 
@@ -496,6 +523,12 @@ export async function buildEmptyResultHint(): Promise<string | undefined> {
   return undefined;
 }
 
+/** Up to three decision lines under a `Decisions:` label, or nothing. */
+export function formatDecisions(decisions: string[] | undefined, indent = '   '): string {
+  if (!decisions || decisions.length === 0) return '';
+  return `${indent}Decisions:\n${decisions.slice(0, 3).map(d => `${indent}- ${d}\n`).join('')}`;
+}
+
 export async function formatResults(results: Array<SearchResult & { summary?: string }>): Promise<string> {
   const note = embeddingFallbackNote();
   if (results.length === 0) {
@@ -523,6 +556,8 @@ export async function formatResults(results: Array<SearchResult & { summary?: st
     if (result.summary && result.summary.length < 300) {
       output += `   ${result.summary}\n`;
     }
+
+    output += formatDecisions(result.decisions);
 
     // Show snippet
     output += `   "${result.snippet}"\n`;
@@ -599,9 +634,11 @@ export async function searchMultipleConcepts(
       // Use the first result's exchange data (they're all from the same conversation)
       const firstResult = results[0];
 
+      const decisions = results.find(r => r.decisions)?.decisions;
       multiConceptResults.push({
         exchange: firstResult.exchange,
         snippet: firstResult.snippet,
+        ...(decisions ? { decisions } : {}),
         conceptSimilarities,
         averageSimilarity
       });
@@ -643,6 +680,8 @@ export async function formatMultiConceptResults(
       .map((sim, i) => `${concepts[i]}: ${Math.round(sim * 100)}%`)
       .join(', ');
     output += `   Concepts: ${scores}\n`;
+
+    output += formatDecisions(result.decisions);
 
     // Show snippet
     output += `   "${result.snippet}"\n`;
