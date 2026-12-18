@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import {
   searchConversations,
+  normalizeRepo,
   searchMultipleConcepts,
   formatResults,
   formatMultiConceptResults,
@@ -80,6 +81,11 @@ const SearchInputSchema = z
       .min(1)
       .optional()
       .describe('Filter by git branch name (exact match)'),
+    repo: z
+      .string()
+      .regex(/^\//, 'repo must be an absolute path')
+      .optional()
+      .describe('Only this repo and its worktrees: absolute path of the main checkout'),
     min_score: z
       .number()
       .min(0)
@@ -172,6 +178,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             project: { type: 'string', minLength: 1, description: 'Filter by project name (exact match)' },
             session_id: { type: 'string', minLength: 1, description: 'Filter by session ID (exact match)' },
             git_branch: { type: 'string', minLength: 1, description: 'Filter by git branch name (exact match)' },
+            repo: { type: 'string', pattern: '^/', description: 'Only this repo and its worktrees: absolute path of the main checkout' },
             min_score: { type: 'number', minimum: 0, maximum: 1, description: 'Drop semantic matches below this cosine similarity (0-1); ignored in text mode' },
             rerank: { type: 'boolean', description: 'Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a model on first use)' },
             all_exchanges: { type: 'boolean', description: 'Return every matching exchange instead of one per conversation (default: false)' },
@@ -233,12 +240,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
+          repo: params.repo,
           minScore: params.min_score,
           rerank: params.rerank,
         };
 
         const results = await searchMultipleConcepts(params.query, options);
-        const hint = results.length === 0 ? await buildEmptyResultHint() : undefined;
+        const scope = params.repo === undefined ? undefined : normalizeRepo(params.repo);
+        const hint = results.length === 0 ? await buildEmptyResultHint({ repo: scope }) : undefined;
 
         if (params.response_format === 'json') {
           resultText = JSON.stringify(
@@ -246,13 +255,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               results: results,
               count: results.length,
               concepts: params.query,
+              ...(scope ? { scope } : {}),
               ...(hint ? { hint } : {}),
             },
             null,
             2
           );
         } else {
-          resultText = await formatMultiConceptResults(results, params.query);
+          resultText = await formatMultiConceptResults(results, params.query, scope);
           if (hint) resultText += `\n\n💡 ${hint}`;
         }
       } else {
@@ -265,13 +275,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
+          repo: params.repo,
           minScore: params.min_score,
           rerank: params.rerank,
           collapse: !params.all_exchanges,
         };
 
         const results = await searchConversations(params.query, options);
-        const hint = results.length === 0 ? await buildEmptyResultHint() : undefined;
+        const scope = params.repo === undefined ? undefined : normalizeRepo(params.repo);
+        const hint = results.length === 0 ? await buildEmptyResultHint({ repo: scope }) : undefined;
 
         if (params.response_format === 'json') {
           resultText = JSON.stringify(
@@ -280,16 +292,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 exchange: r.exchange,
                 similarity: r.similarity,
                 snippet: r.snippet,
+                ...(r.decisions ? { decisions: r.decisions } : {}),
               })),
               count: results.length,
               mode: params.mode,
+              ...(scope ? { scope } : {}),
               ...(hint ? { hint } : {}),
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = await formatResults(results, scope);
           if (hint) resultText += `\n\n💡 ${hint}`;
         }
       }

@@ -16,6 +16,8 @@ export interface SearchOptions {
   project?: string;     // exact match against e.project
   session_id?: string;  // exact match against e.session_id
   git_branch?: string;  // exact match against e.git_branch
+  /** absolute repo path: matches cwd equal to it, under it, or under `{repo}__worktrees/` */
+  repo?: string;
   /** drop matches below this cosine similarity (0-1); text mode has none, so it is unaffected */
   minScore?: number;
   /** rerank a larger candidate pool with a cross-encoder; undefined → EPISODIC_MEMORY_RERANK env */
@@ -26,6 +28,22 @@ export interface SearchOptions {
 
 /** Candidates retrieved per result slot when collapsing, so `limit` sessions survive. */
 const COLLAPSE_FANOUT = 3;
+
+/** Up to this many repo-filtered exchanges are scored exactly instead of through vec0's KNN. */
+const EXACT_SCAN_MAX = 20000;
+
+/** KNN candidates when a repo filter matches too many exchanges for an exact scan. */
+const KNN_K_MAX = 4096;
+
+/**
+ * Validate and normalize a `repo` filter: it must be absolute; trailing
+ * slashes are dropped and `/` alone means no filter (undefined).
+ */
+export function normalizeRepo(repo: string): string | undefined {
+  if (!repo.startsWith('/')) throw new Error(`repo must be an absolute path, got "${repo}"`);
+  const trimmed = repo.replace(/\/+$/, '');
+  return trimmed === '' ? undefined : trimmed;
+}
 
 /** Candidate pool size when reranking: retrieve more, rerank, keep top `limit`. */
 const RERANK_POOL = 50;
@@ -69,6 +87,14 @@ function buildSearchFilters(options: SearchOptions, alias: 'e' | 's' = 'e'): { s
     parts.push(`${alias}.session_id = ?`);
     params.push(options.session_id);
   }
+  if (options.repo) {
+    // '/' is 0x2F and '0' is 0x30, so [R/, R0) is exactly "starts with R/";
+    // ranges need no LIKE escaping and can use the cwd index.
+    const cwd = `${alias}.cwd`;
+    parts.push(`(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`);
+    const wt = `${options.repo}__worktrees`;
+    params.push(options.repo, `${options.repo}/`, `${options.repo}0`, `${wt}/`, `${wt}0`);
+  }
   if (options.git_branch) {
     // session_summaries has no branch column; a summary carries its mapped exchange's branch.
     parts.push(alias === 'e' ? 'e.git_branch = ?' : 's.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)');
@@ -81,7 +107,7 @@ function buildSearchFilters(options: SearchOptions, alias: 'e' | 's' = 'e'): { s
 }
 
 function hasMetadataFilters(options: SearchOptions): boolean {
-  return Boolean(options.project || options.session_id || options.git_branch);
+  return Boolean(options.project || options.session_id || options.git_branch || options.repo);
 }
 
 const EXCHANGE_SELECT_COLUMNS = `
@@ -281,6 +307,7 @@ export async function searchConversations(
   query: string,
   options: SearchOptions = {}
 ): Promise<SearchResult[]> {
+  options = { ...options, repo: options.repo === undefined ? undefined : normalizeRepo(options.repo) };
   const { limit = 10, after, before } = options;
   let mode = options.mode ?? 'both';
   const rerankOn = isRerankEnabled(options.rerank);
@@ -313,7 +340,20 @@ export async function searchConversations(
 
   if (mode === 'vector' || mode === 'both') {
     queryVector = Buffer.from(new Float32Array(queryEmbedding!).buffer);
-    vecRows = db.prepare(`
+    const scoped = options.repo === undefined ? 0 : (db.prepare(`
+      SELECT COUNT(*) AS n FROM exchanges AS e WHERE e.is_sidechain = 0 ${filterClause}
+    `).get(...filterParams) as { n: number }).n;
+    vecRows = options.repo !== undefined && scoped <= EXACT_SCAN_MAX ? db.prepare(`
+      SELECT
+        ${EXCHANGE_SELECT_COLUMNS},
+        vec_distance_l2(vec.embedding, ?) AS distance
+      FROM exchanges AS e
+      JOIN vec_exchanges AS vec ON vec.id = e.id
+      WHERE e.is_sidechain = 0
+        ${filterClause}
+      ORDER BY distance ASC
+      LIMIT ?
+    `).all(queryVector, ...filterParams, k).map((row: any) => ({ ...row, fromVector: true })) : db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
         vec.distance
@@ -324,7 +364,9 @@ export async function searchConversations(
         AND e.is_sidechain = 0
         ${filterClause}
       ORDER BY vec.distance ASC
-    `).all(queryVector, k, ...filterParams).map((row: any) => ({ ...row, fromVector: true }));
+    `).all(queryVector, options.repo === undefined ? k : KNN_K_MAX, ...filterParams)
+      .slice(0, k)
+      .map((row: any) => ({ ...row, fromVector: true }));
   }
 
   const match = mode === 'vector' ? null : buildLexicalQuery(query);
@@ -509,7 +551,7 @@ function makeFileMetaCache() {
  * Returns undefined when the index has content (a real no-match) or when stats
  * can't be read. An empty index covers both no-DB and freshly-installed states.
  */
-export async function buildEmptyResultHint(): Promise<string | undefined> {
+export async function buildEmptyResultHint(options: { repo?: string } = {}): Promise<string | undefined> {
   let stats;
   try {
     const { getIndexStats } = await import('./stats.js');
@@ -520,7 +562,19 @@ export async function buildEmptyResultHint(): Promise<string | undefined> {
   if (stats.totalConversations === 0) {
     return 'No conversations are indexed yet — the background sync may still be running (common right after install). Check progress with `episodic-memory status`, or index now with `episodic-memory sync`.';
   }
-  return undefined;
+  const hints: string[] = [];
+  if (options.repo) {
+    hints.push(`Nothing matched in ${options.repo} and its worktrees. To search every repo, drop \`repo\` (in /recall: --all-repos).`);
+  }
+  if (stats.summaryIndex && stats.summaryIndex.indexed === 0) {
+    hints.push('Session summaries are not indexed yet: run `episodic-memory index --summaries`.');
+  }
+  return hints.length ? hints.join(' ') : undefined;
+}
+
+/** `Scope: …` header line for a repo-scoped result list, or nothing. */
+export function formatScope(repo: string | undefined): string {
+  return repo ? `Scope: ${repo} and its worktrees\n\n` : '';
 }
 
 /** Up to three decision lines under a `Decisions:` label, or nothing. */
@@ -529,13 +583,13 @@ export function formatDecisions(decisions: string[] | undefined, indent = '   ')
   return `${indent}Decisions:\n${decisions.slice(0, 3).map(d => `${indent}- ${d}\n`).join('')}`;
 }
 
-export async function formatResults(results: Array<SearchResult & { summary?: string }>): Promise<string> {
+export async function formatResults(results: Array<SearchResult & { summary?: string }>, repo?: string): Promise<string> {
   const note = embeddingFallbackNote();
   if (results.length === 0) {
     return note ? `No results found.\n\n${note}` : 'No results found.';
   }
 
-  let output = `Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
+  let output = `${formatScope(repo)}Found ${results.length} relevant conversation${results.length > 1 ? 's' : ''}:\n\n`;
   if (note) output += `${note}\n\n`;
   const meta = makeFileMetaCache();
 
@@ -654,7 +708,8 @@ export async function searchMultipleConcepts(
 
 export async function formatMultiConceptResults(
   results: MultiConceptResult[],
-  concepts: string[]
+  concepts: string[],
+  repo?: string,
 ): Promise<string> {
   const note = embeddingFallbackNote();
   if (results.length === 0) {
@@ -662,7 +717,7 @@ export async function formatMultiConceptResults(
     return note ? `${none}\n\n${note}` : none;
   }
 
-  let output = `Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`;
+  let output = `${formatScope(repo)}Found ${results.length} conversation${results.length > 1 ? 's' : ''} matching all concepts [${concepts.join(' + ')}]:\n\n`;
   if (note) output += `${note}\n\n`;
   const meta = makeFileMetaCache();
 

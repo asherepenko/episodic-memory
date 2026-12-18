@@ -1,28 +1,10 @@
 import { createUi, plural, tildify, truncateMiddle, type Ui } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
 import type { ConversationExchange } from './types.js';
+import { parseSearchArgs } from './search-args.js';
 import { searchConversations, formatResults, searchMultipleConcepts, formatMultiConceptResults, formatDecisions, buildEmptyResultHint, SearchOptions } from './search.js';
 
-const args = process.argv.slice(2);
-
-// Parse arguments
-let mode: 'vector' | 'text' | 'both' = 'both';
-let after: string | undefined;
-let before: string | undefined;
-let project: string | undefined;
-let sessionId: string | undefined;
-let gitBranch: string | undefined;
-let limit = 10;
-let minScore: number | undefined;
-let rerank: boolean | undefined;
-let allExchanges = false;
-const queries: string[] = [];
-
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i];
-
-  if (arg === '--help' || arg === '-h') {
-    console.log(`
+const HELP = `
 Usage: episodic-memory search [OPTIONS] <query>
 
 Search indexed conversations using semantic similarity, keyword (BM25) ranking, or both.
@@ -38,11 +20,13 @@ OPTIONS:
   --project NAME        Filter by project name (exact match)
   --session-id ID       Filter by session ID (exact match)
   --git-branch BRANCH   Filter by git branch name (exact match)
+  --repo PATH           Only this repo and its worktrees (absolute path)
   --limit N             Max results (default: 10)
   --min-score N         Drop semantic matches below cosine similarity N (0-1)
   --rerank              Rerank results with a cross-encoder for higher precision
   --all-exchanges       Show every matching exchange, not one per conversation
   --help, -h            Show this help
+  --                    End of options; every later word is a query term
 
 EXAMPLES:
   # Semantic search
@@ -65,36 +49,18 @@ EXAMPLES:
 
   # Multi-concept search (AND - all concepts must match)
   episodic-memory search "React Router" "authentication" "JWT"
-`);
-    process.exit(0);
-  } else if (arg === '--vector') {
-    mode = 'vector';
-  } else if (arg === '--text') {
-    mode = 'text';
-  } else if (arg === '--after') {
-    after = args[++i];
-  } else if (arg === '--before') {
-    before = args[++i];
-  } else if (arg === '--project') {
-    project = args[++i];
-  } else if (arg === '--session-id') {
-    sessionId = args[++i];
-  } else if (arg === '--git-branch') {
-    gitBranch = args[++i];
-  } else if (arg === '--limit') {
-    limit = parseInt(args[++i]);
-  } else if (arg === '--min-score') {
-    const v = parseFloat(args[++i]);
-    if (Number.isFinite(v) && v >= 0 && v <= 1) minScore = v;
-  } else if (arg === '--rerank') {
-    rerank = true;
-  } else if (arg === '--all-exchanges') {
-    allExchanges = true;
-  } else {
-    // All non-flag args are query terms
-    queries.push(arg);
-  }
+`;
+
+const parsed = parseSearchArgs(process.argv.slice(2));
+if (parsed.help) {
+  console.log(HELP);
+  process.exit(0);
 }
+if (parsed.error) {
+  console.error(`episodic-memory search: ${parsed.error}`);
+  process.exit(2);
+}
+const { mode, after, before, project, sessionId, gitBranch, repo, limit, minScore, rerank, allExchanges, queries } = parsed;
 
 if (queries.length === 0) {
   console.error('Usage: episodic-memory search [OPTIONS] <query> [query2] [query3]...');
@@ -122,7 +88,7 @@ function renderResult(ui: Ui, index: number, exchange: ConversationExchange, sco
 async function renderEmpty(): Promise<void> {
   ui.heading('0 results');
   ui.row('info', 'No results', 'try --text or a broader query');
-  const hint = await buildEmptyResultHint();
+  const hint = await buildEmptyResultHint({ repo });
   if (hint) ui.sub(hint);
 }
 
@@ -137,11 +103,12 @@ function failSearch(error: unknown): never {
 
 // Multi-concept search if multiple queries provided
 if (queries.length > 1) {
-  const options = { limit, after, before, project, session_id: sessionId, git_branch: gitBranch, minScore, rerank };
+  const options = { limit, after, before, project, session_id: sessionId, git_branch: gitBranch, repo, minScore, rerank };
 
   const run = useUi
     ? ui.task('searching...', () => searchMultipleConcepts(queries, options)).then(async results => {
         if (results.length === 0) return renderEmpty();
+        if (repo) ui.line(`  Scope: ${repo} and its worktrees`);
         ui.heading(`${plural(results.length, 'result')} matching all of ${queries.map(q => `"${q}"`).join(' + ')}`);
         ui.line();
         results.forEach((r, i) => {
@@ -151,9 +118,9 @@ if (queries.length > 1) {
         });
       })
     : searchMultipleConcepts(queries, options).then(async results => {
-        let out = await formatMultiConceptResults(results, queries);
+        let out = await formatMultiConceptResults(results, queries, repo);
         if (results.length === 0) {
-          const hint = await buildEmptyResultHint();
+          const hint = await buildEmptyResultHint({ repo });
           if (hint) out += `\n\n💡 ${hint}`;
         }
         console.log(out);
@@ -169,6 +136,7 @@ if (queries.length > 1) {
     project,
     session_id: sessionId,
     git_branch: gitBranch,
+    repo,
     minScore,
     rerank,
     collapse: !allExchanges,
@@ -177,6 +145,7 @@ if (queries.length > 1) {
   const run = useUi
     ? ui.task('searching...', () => searchConversations(queries[0], options)).then(async results => {
         if (results.length === 0) return renderEmpty();
+        if (repo) ui.line(`  Scope: ${repo} and its worktrees`);
         ui.heading(`${plural(results.length, 'result')} for "${queries[0]}"`);
         ui.line();
         results.forEach((r, i) => {
@@ -184,9 +153,9 @@ if (queries.length > 1) {
         });
       })
     : searchConversations(queries[0], options).then(async results => {
-        let out = await formatResults(results);
+        let out = await formatResults(results, repo);
         if (results.length === 0) {
-          const hint = await buildEmptyResultHint();
+          const hint = await buildEmptyResultHint({ repo });
           if (hint) out += `\n\n💡 ${hint}`;
         }
         console.log(out);

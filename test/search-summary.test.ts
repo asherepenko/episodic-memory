@@ -10,7 +10,10 @@ import {
   formatResults,
   formatMultiConceptResults,
   searchMultipleConcepts,
+  normalizeRepo,
+  buildEmptyResultHint,
 } from '../src/search.js';
+import { parseSearchArgs } from '../src/search-args.js';
 import { suppressConsole } from './test-utils.js';
 
 interface SessionSeed {
@@ -30,6 +33,8 @@ describe('summary search', () => {
   let restore: () => void;
 
   const archive = (name: string) => path.join(dir, 'archive', 'proj', `${name}.jsonl`);
+  const names = (rs: Array<{ exchange: { archivePath: string } }>) =>
+    rs.map(r => path.basename(r.exchange.archivePath, '.jsonl')).sort();
   const vec = async (text: string) => Buffer.from(new Float32Array(await generatePassageEmbedding(text)).buffer);
 
   async function seedSession(s: SessionSeed): Promise<void> {
@@ -156,5 +161,104 @@ describe('summary search', () => {
       const text = await formatResults(await searchConversations('worktrees', { mode: 'text', limit: 5 }));
       expect(text).not.toContain('Decisions:');
     }, 60_000);
+  });
+  describe('repo', () => {
+    const cwds = {
+      root: '/r/dotfiles',
+      sub: '/r/dotfiles/agents',
+      wt: '/r/dotfiles__worktrees/feature-x',
+      claudeWt: '/r/dotfiles/.claude/worktrees/y',
+      sibling: '/r/dotfiles-other',
+      longer: '/r/dotfilesX',
+      wildcard: '/r/aXb/x',
+    };
+
+    async function seedRepos(): Promise<void> {
+      for (const [name, cwd] of Object.entries(cwds)) {
+        await seedSession({ name, user: `alpha topic in ${name}`, assistant: 'ok', cwd, decisions: [`alpha decision for ${name}`] });
+      }
+    }
+
+    it('repo: matches the repo, its subfolders and worktrees, never a sibling prefix', async () => {
+      await seedRepos();
+      const hits = await searchConversations('alpha', { mode: 'text', limit: 20, repo: '/r/dotfiles' });
+      expect(names(hits)).toEqual(['claudeWt', 'root', 'sub', 'wt']);
+      const wild = await searchConversations('alpha', { mode: 'text', limit: 20, repo: '/r/a_b' });
+      expect(wild).toEqual([]);
+    }, 60_000);
+
+    it('repo: ANDs with project, after and multi-concept search', async () => {
+      await seedRepos();
+      await seedSession({ name: 'otherproj', user: 'alpha topic beta', assistant: 'ok', cwd: '/r/dotfiles', project: 'nope' });
+      await seedSession({ name: 'old', user: 'alpha topic beta', assistant: 'ok', cwd: '/r/dotfiles', ts: '2020-01-01T00:00:00.000Z' });
+      const scoped = await searchConversations('alpha', { mode: 'text', limit: 20, repo: '/r/dotfiles', project: 'proj', after: '2025-01-01' });
+      expect(names(scoped)).toEqual(['claudeWt', 'root', 'sub', 'wt']);
+      const multi = await searchMultipleConcepts(['alpha topic', 'in root'], { limit: 20, repo: '/r/dotfiles' });
+      for (const m of multi) expect(m.exchange.cwd?.startsWith('/r/dotfiles')).toBe(true);
+      const multiSibling = await searchMultipleConcepts(['alpha topic', 'in sibling'], { limit: 20, repo: '/r/dotfiles' });
+      expect(multiSibling.map(m => m.exchange.cwd)).not.toContain('/r/dotfiles-other');
+    }, 60_000);
+  });
+
+  describe('starvation', () => {
+    it('starvation: a repo with 1% of exchanges still gets its far-away vector hit', async () => {
+      for (let i = 0; i < 99; i++) {
+        await seedSession({ name: `near${i}`, user: `kubernetes deployment rollout step ${i}`, assistant: 'kubectl apply', cwd: '/r/big' });
+      }
+      await seedSession({ name: 'tiny', user: 'a recipe for banana bread', assistant: 'bake it at 180 degrees', cwd: '/r/tiny' });
+      const exchangeOnly = await searchConversations('kubernetes deployment rollout', { mode: 'vector', limit: 5, repo: '/r/tiny' });
+      expect(names(exchangeOnly)).toEqual(['tiny']);
+      db.prepare(`INSERT INTO session_summaries (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms)
+        VALUES (?, 'ex-tiny', 'sess-tiny', 'proj', '/r/tiny', '2026-01-01T00:00:00.000Z', 'Bake banana bread at 180', '', 'Bake banana bread at 180', 0)`).run(archive('tiny'));
+      db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)').run(archive('tiny'), await vec('Decisions: Bake banana bread at 180'));
+      const both = await searchConversations('kubernetes deployment rollout', { mode: 'both', limit: 5, repo: '/r/tiny' });
+      expect(names(both)).toEqual(['tiny']);
+      expect(both[0].decisions).toEqual(['Bake banana bread at 180']);
+    }, 120_000);
+  });
+
+  describe('normalize', () => {
+    it('normalize: rejects a relative repo and strips trailing slashes', async () => {
+      expect(() => normalizeRepo('rel/path')).toThrow(/absolute/);
+      expect(normalizeRepo('/')).toBeUndefined();
+      expect(normalizeRepo('/r/dotfiles/')).toBe('/r/dotfiles');
+      await expect(searchConversations('alpha', { mode: 'text', repo: 'rel/path' })).rejects.toThrow(/absolute/);
+      expect(parseSearchArgs(['--repo', 'rel/path', 'q']).error).toMatch(/absolute/);
+    });
+
+    it('normalize: "/" means no filter and a trailing slash still scopes', async () => {
+      await seedSession({ name: 'a', user: 'alpha one', assistant: 'ok', cwd: '/r/dotfiles' });
+      await seedSession({ name: 'b', user: 'alpha two', assistant: 'ok', cwd: '/elsewhere' });
+      const all = await searchConversations('alpha', { mode: 'text', limit: 5, repo: '/' });
+      expect(all).toHaveLength(2);
+      const one = await searchConversations('alpha', { mode: 'text', limit: 5, repo: '/r/dotfiles/' });
+      expect(one.map(r => r.exchange.cwd)).toEqual(['/r/dotfiles']);
+    }, 60_000);
+  });
+
+  describe('scope', () => {
+    it('scope: a repo search starts with a Scope line; an empty one starts with No results found and hints', async () => {
+      await seedSession({ name: 'a', user: 'alpha one', assistant: 'ok', cwd: '/r/dotfiles' });
+      const hits = await searchConversations('alpha', { mode: 'text', limit: 5, repo: '/r/dotfiles' });
+      expect((await formatResults(hits, '/r/dotfiles')).startsWith('Scope: /r/dotfiles and its worktrees\n')).toBe(true);
+      expect((await formatResults(hits)).startsWith('Found ')).toBe(true);
+      const multi = await searchMultipleConcepts(['alpha', 'one'], { limit: 5, repo: '/r/dotfiles' });
+      expect((await formatMultiConceptResults(multi, ['alpha', 'one'], '/r/dotfiles')).startsWith('Scope: ')).toBe(true);
+
+      const none = await searchConversations('alpha', { mode: 'text', limit: 5, repo: '/r/nothing' });
+      expect((await formatResults(none, '/r/nothing')).startsWith('No results found.')).toBe(true);
+      const hint = await buildEmptyResultHint({ repo: '/r/nothing' });
+      expect(hint).toContain('--all-repos');
+      expect(hint).toContain('episodic-memory index --summaries');
+    }, 60_000);
+  });
+
+  describe('entry', () => {
+    it('entry: the CLI parser takes --repo and treats words after -- as the query', () => {
+      const parsed = parseSearchArgs(['--text', '--repo', '/r/dotfiles', '--limit', '1', '--', '-dash']);
+      expect(parsed).toMatchObject({ mode: 'text', repo: '/r/dotfiles', limit: 1, queries: ['-dash'] });
+      expect(parseSearchArgs(['--repo', '/r/dotfiles/', 'q']).repo).toBe('/r/dotfiles');
+      expect(parseSearchArgs(['--', '--text']).queries).toEqual(['--text']);
+    });
   });
 });
