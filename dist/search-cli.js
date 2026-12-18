@@ -1,7 +1,7 @@
-import { createUi, plural, tildify, truncateMiddle } from './cli-ui.js';
-import { fullProjectName } from './sync-report.js';
+import { createUi } from './cli-ui.js';
+import { renderMultiResults, renderSingleResults } from './search-render.js';
 import { parseSearchArgs } from './search-args.js';
-import { searchConversations, formatResults, searchMultipleConcepts, formatMultiConceptResults, formatDecisions, buildEmptyResultHint } from './search.js';
+import { searchConversations, formatResults, searchMultipleConcepts, formatMultiConceptResults, buildEmptyResultHint } from './search.js';
 const HELP = `
 Usage: episodic-memory search [OPTIONS] <query>
 
@@ -65,20 +65,6 @@ if (queries.length === 0) {
 }
 const useUi = Boolean(process.stdout.isTTY);
 const ui = createUi();
-const SNIPPET_WIDTH = 100;
-/** One numbered result block: project, date, score, dim snippet, dim location. */
-function renderResult(ui, index, exchange, score, snippet, decisions) {
-    const date = new Date(exchange.timestamp).toISOString().split('T')[0];
-    const label = truncateMiddle(`${index + 1}. ${fullProjectName(exchange.project)}`, 44);
-    ui.line(`  ${ui.paint('bold', label.padEnd(44))} ${date}${score ? `  ${score}` : ''}`);
-    const shown = formatDecisions(decisions, '     ');
-    if (shown)
-        shown.trimEnd().split('\n').forEach(line => ui.line(line));
-    const flat = snippet.replace(/\s+/g, ' ').trim();
-    if (flat)
-        ui.line(`     ${ui.paint('dim', truncateMiddle(flat, SNIPPET_WIDTH))}`);
-    ui.sub(`${truncateMiddle(tildify(exchange.archivePath), 90)}:${exchange.lineStart}-${exchange.lineEnd}`);
-}
 async function renderEmpty() {
     ui.heading('0 results');
     ui.row('info', 'No results', 'try --text or a broader query');
@@ -102,15 +88,7 @@ if (queries.length > 1) {
         ? ui.task('searching...', () => searchMultipleConcepts(queries, options)).then(async (results) => {
             if (results.length === 0)
                 return renderEmpty();
-            if (repo)
-                ui.line(`  Scope: ${repo} and its worktrees`);
-            ui.heading(`${plural(results.length, 'result')} matching all of ${queries.map(q => `"${q}"`).join(' + ')}`);
-            ui.line();
-            results.forEach((r, i) => {
-                const scores = r.conceptSimilarities.map((sim, j) => `${queries[j]}: ${Math.round(sim * 100)}%`).join(', ');
-                renderResult(ui, i, r.exchange, `${Math.round(r.averageSimilarity * 100)}% avg`, r.snippet, r.decisions);
-                ui.line(`     ${ui.paint('dim', scores)}`);
-            });
+            renderMultiResults(ui, results, queries, repo);
         })
         : searchMultipleConcepts(queries, options).then(async (results) => {
             let out = await formatMultiConceptResults(results, queries, repo);
@@ -142,13 +120,7 @@ else {
         ? ui.task('searching...', () => searchConversations(queries[0], options)).then(async (results) => {
             if (results.length === 0)
                 return renderEmpty();
-            if (repo)
-                ui.line(`  Scope: ${repo} and its worktrees`);
-            ui.heading(`${plural(results.length, 'result')} for "${queries[0]}"`);
-            ui.line();
-            results.forEach((r, i) => {
-                renderResult(ui, i, r.exchange, r.similarity !== undefined ? `${Math.round(r.similarity * 100)}% match` : undefined, r.snippet, r.decisions);
-            });
+            renderSingleResults(ui, results, queries[0], repo);
         })
         : searchConversations(queries[0], options).then(async (results) => {
             let out = await formatResults(results, repo);

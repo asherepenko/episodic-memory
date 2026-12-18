@@ -31,6 +31,7 @@ interface SessionSeed {
   ts?: string;
   cwd?: string;
   project?: string;
+  branch?: string;
 }
 
 describe('summary search', () => {
@@ -49,8 +50,8 @@ describe('summary search', () => {
     const id = `ex-${s.name}`;
     const ts = s.ts ?? '2026-01-01T00:00:00.000Z';
     db.prepare(`INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path,
-      line_start, line_end, is_sidechain, session_id, cwd, embedding_version) VALUES (?, ?, ?, ?, ?, ?, 1, 2, 0, ?, ?, ?)`)
-      .run(id, s.project ?? 'proj', ts, s.user, s.assistant, archive(s.name), `sess-${s.name}`, s.cwd ?? '/repo/main', EMBEDDING_VERSION);
+      line_start, line_end, is_sidechain, session_id, cwd, git_branch, embedding_version) VALUES (?, ?, ?, ?, ?, ?, 1, 2, 0, ?, ?, ?, ?)`)
+      .run(id, s.project ?? 'proj', ts, s.user, s.assistant, archive(s.name), `sess-${s.name}`, s.cwd ?? '/repo/main', s.branch ?? null, EMBEDDING_VERSION);
     db.prepare('INSERT INTO vec_exchanges (id, embedding) VALUES (?, ?)').run(id, await vec(`${s.user}\n${s.assistant}`));
     if (!s.decisions) return;
     const decisions = s.decisions.join('\n');
@@ -133,6 +134,46 @@ describe('summary search', () => {
       expect(x.similarity).toBeGreaterThan(y.similarity);
     }, 60_000);
 
+    it('fusion: an exchange similarity above the summary similarity is the fused similarity', async () => {
+      const query = 'kubernetes rollout strategy';
+      await seedSession({ name: 'k', user: 'kubernetes rollout strategy', assistant: 'kubernetes rollout strategy' });
+      const exchangeOnly = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+
+      db.prepare(`INSERT INTO session_summaries (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms)
+        VALUES (?, 'ex-k', 'sess-k', 'proj', '/repo/main', '2026-01-01T00:00:00.000Z', 'Bake banana bread at 180', '', 'Bake banana bread at 180', 0)`).run(archive('k'));
+      db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)').run(archive('k'), await vec('Decisions: Bake banana bread at 180'));
+      const fused = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+
+      const row = db.prepare('SELECT embedding FROM vec_exchanges WHERE id = ?').get('ex-k') as { embedding: Buffer };
+      db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('ex-k');
+      const summaryOnly = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+      db.prepare('INSERT INTO vec_exchanges (id, embedding) VALUES (?, ?)').run('ex-k', row.embedding);
+
+      expect(exchangeOnly).toBeGreaterThan(summaryOnly);
+      expect(fused).toBeCloseTo(exchangeOnly, 8);
+    }, 60_000);
+
+    it('fusion: a summary similarity above the exchange similarity is the fused similarity', async () => {
+      const query = 'banana bread baking temperature';
+      await seedSession({
+        name: 'b',
+        user: 'what should we have for lunch today',
+        assistant: 'a sandwich sounds good',
+        decisions: ['banana bread baking temperature'],
+      });
+      const fused = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+
+      const row = db.prepare('SELECT embedding FROM vec_session_summaries WHERE id = ?').get(archive('b')) as { embedding: Buffer };
+      db.prepare('DELETE FROM vec_session_summaries WHERE id = ?').run(archive('b'));
+      const exchangeOnly = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+      db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)').run(archive('b'), row.embedding);
+
+      expect(fused).toBeGreaterThan(exchangeOnly);
+      db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('ex-b');
+      const summaryOnly = (await searchConversations(query, { mode: 'vector', limit: 5 }))[0].similarity!;
+      expect(fused).toBeCloseTo(summaryOnly, 8);
+    }, 60_000);
+
     it('fusion: minScore above the summary similarity drops the summary hit', async () => {
       await seedPair();
       const results = await searchConversations('worktrees location', { mode: 'vector', limit: 5, minScore: 0.999 });
@@ -203,6 +244,24 @@ describe('summary search', () => {
       for (const m of multi) expect(m.exchange.cwd?.startsWith('/r/dotfiles')).toBe(true);
       const multiSibling = await searchMultipleConcepts(['alpha topic', 'in sibling'], { limit: 20, repo: '/r/dotfiles' });
       expect(multiSibling.map(m => m.exchange.cwd)).not.toContain('/r/dotfiles-other');
+    }, 60_000);
+    it('repo: git_branch ANDs with repo, project and after, and filters summary-only hits by their exchange branch', async () => {
+      const common = { user: 'what should we have for lunch today', assistant: 'a sandwich sounds good', cwd: '/r/dotfiles' };
+      await seedSession({ ...common, name: 'feat', branch: 'feat', decisions: ['zebra stripes decision feat'] });
+      await seedSession({ ...common, name: 'main', branch: 'main', decisions: ['zebra stripes decision main'] });
+      await seedSession({ ...common, name: 'featOutside', branch: 'feat', cwd: '/elsewhere', decisions: ['zebra stripes decision outside'] });
+      await seedSession({ ...common, name: 'featOld', branch: 'feat', ts: '2020-01-01T00:00:00.000Z', decisions: ['zebra stripes decision old'] });
+      await seedSession({ ...common, name: 'featOtherProj', branch: 'feat', project: 'nope', decisions: ['zebra stripes decision proj'] });
+
+      const base = { mode: 'text' as const, limit: 20, repo: '/r/dotfiles', git_branch: 'feat' };
+      expect(names(await searchConversations('zebra', base))).toEqual(['feat', 'featOld', 'featOtherProj']);
+      const all = await searchConversations('zebra', { ...base, project: 'proj', after: '2025-01-01' });
+      expect(names(all)).toEqual(['feat']);
+      expect(all[0].decisions).toEqual(['zebra stripes decision feat']);
+
+      const multi = await searchMultipleConcepts(['zebra stripes', 'decision feat'], { limit: 20, repo: '/r/dotfiles', git_branch: 'feat' });
+      expect(multi.length).toBeGreaterThan(0);
+      for (const m of multi) expect(names([m])).not.toContain('main');
     }, 60_000);
   });
 
