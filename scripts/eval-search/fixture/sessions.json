@@ -4,5 +4,8 @@
   { "session": "fx-garden", "user": "Which tomatoes and peppers grow well in a small garden bed?", "assistant": "Cherry tomatoes and compact peppers do well in raised beds." },
   { "session": "fx-retry", "user": "The uploader gives up too early. Where is retry_budget configured?", "assistant": "Raise retry_budget in uploader.config.json; it caps total retries." },
   { "session": "fx-manifest", "user": "parseManifest crashes when the manifest file is empty", "assistant": "Guard the empty case in parseManifest before JSON.parse." },
-  { "session": "fx-hike", "user": "Plan a three day trek in the alps with huts", "assistant": "Book huts early and keep each day under 1200 m of ascent." }
+  { "session": "fx-hike", "user": "Plan a three day trek in the alps with huts", "assistant": "Book huts early and keep each day under 1200 m of ascent." },
+  { "session": "fx-deploy", "user": "Can you look at this?", "assistant": "Sure, done.", "summary": "<changes>Reworked the release script.</changes>\n<decisions>- Blue-green deploys switch traffic only after health checks pass</decisions>" },
+  { "session": "fx-cache", "user": "Quick question.", "assistant": "Answered.", "cwd": "/work/acme", "summary": "<changes>Tuned the cache.</changes>\n<decisions>- Redis cache keys expire after fifteen minutes</decisions>" },
+  { "session": "fx-acme-other", "user": "Is the cache warm yet?", "assistant": "Yes, the cache is warm.", "cwd": "/work/acme" }
 ]

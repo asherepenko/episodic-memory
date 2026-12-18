@@ -4,3 +4,5 @@
 {"qid":"f04","kind":"identifier","query":"retry_budget setting for the uploader","gold_session":"fx-retry"}
 {"qid":"f05","kind":"identifier","query":"parseManifest throws on empty file","gold_session":"fx-manifest"}
 {"qid":"f06","kind":"paraphrase","query":"mountain walk route planning","gold_session":"fx-hike"}
+{"qid":"f07","kind":"summary","query":"health checks before switching traffic","gold_session":"fx-deploy"}
+{"qid":"f08","kind":"summary","query":"how long cache keys live","gold_session":"fx-cache","repo":"/work/acme"}

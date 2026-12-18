@@ -20,6 +20,8 @@ interface Question {
   kind: string;
   query: string;
   gold_session: string;
+  /** absolute repo path; the question is searched scoped to it */
+  repo?: string;
 }
 
 interface RankRow {
@@ -42,7 +44,7 @@ function fmt(s: Summary): string {
 export async function evaluate(questions: Question[], options: SearchOptions): Promise<RankRow[]> {
   const rows: RankRow[] = [];
   for (const q of questions) {
-    const results = await searchConversations(q.query, { limit: 10, ...options });
+    const results = await searchConversations(q.query, { limit: 10, ...options, ...(q.repo ? { repo: q.repo } : {}) });
     rows.push({
       qid: q.qid,
       kind: q.kind,
