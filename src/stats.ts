@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDbPath, getExcludedProjects, findJsonlFiles, entryIsDirectory } from './paths.js';
 import { openDatabase } from './db.js';
+import type Database from 'better-sqlite3';
 import { createUi, num, plural, type Ui } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
 import { VERSION } from './version.js';
@@ -24,6 +25,34 @@ export interface IndexStats {
   poisonConversations?: number;
   /** archived transcripts sync has not indexed yet; populated by the CLI layer */
   pendingIndex?: number;
+  /** summary search index: rows, files deliberately skipped, rows with no vector */
+  summaryIndex?: SummaryIndexCounts;
+}
+
+export interface SummaryIndexCounts {
+  indexed: number;
+  skipped: number;
+  missingVectors: number;
+}
+
+/** Undefined when the database predates the summary tables. */
+export function countSummaryIndex(db: Database.Database): SummaryIndexCounts | undefined {
+  try {
+    const one = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
+    return {
+      indexed: one('SELECT COUNT(*) c FROM session_summaries'),
+      skipped: one('SELECT COUNT(*) c FROM session_summary_skips'),
+      // vec0 keeps its text keys in a plain shadow table, readable without the extension.
+      missingVectors: one(`SELECT COUNT(*) c FROM session_summaries s
+        WHERE NOT EXISTS (SELECT 1 FROM vec_session_summaries_rowids r WHERE r.id = s.archive_path)`),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function formatSummaryIndex(c: SummaryIndexCounts): string {
+  return `${num(c.indexed)} indexed · ${num(c.skipped)} skipped · ${num(c.missingVectors)} missing vectors`;
 }
 
 /**
@@ -156,6 +185,7 @@ export async function getIndexStats(dbPath?: string, options: IndexStatsOptions 
       projectCount: projectCount.count,
       topProjects,
       staleEmbeddings,
+      summaryIndex: countSummaryIndex(db),
     };
   } finally {
     db.close();
@@ -203,6 +233,7 @@ export function renderStats(ui: Ui, stats: IndexStats): void {
   }
   ui.field('Without summaries', without);
   ui.sub('captions on search results; search works without them');
+  if (stats.summaryIndex) ui.field('Summary index', formatSummaryIndex(stats.summaryIndex));
 
   const stale = stats.staleEmbeddings ?? 0;
   const poison = stats.poisonConversations ?? 0;

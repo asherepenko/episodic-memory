@@ -1,10 +1,31 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { parseSummary } from '../src/summary-index.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { parseSummary, indexSummaries } from '../src/summary-index.js';
 import { initDatabase } from '../src/db.js';
+import { runSync, summariesCommand } from '../src/sync-run.js';
+import { getIndexStats } from '../src/stats.js';
+import { buildStatusReport } from '../src/status.js';
+import { EMBEDDING_VERSION } from '../src/embeddings.js';
+import { acquireFileLock, releaseFileLock } from '../src/file-lock.js';
+import { getSyncLogPath } from '../src/logging.js';
+import type Database from 'better-sqlite3';
 import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+
+const embedState = vi.hoisted(() => ({ calls: [] as string[], failOn: null as RegExp | null }));
+
+vi.mock('../src/embeddings.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/embeddings.js')>()),
+  generatePassageEmbedding: async (text: string) => {
+    embedState.calls.push(text);
+    if (embedState.failOn?.test(text)) throw new Error('embedder down');
+    const v = new Array<number>(384).fill(0);
+    for (let i = 0; i < text.length; i++) v[(text.charCodeAt(i) * 7 + i) % 384] += 1;
+    const norm = Math.sqrt(v.reduce((a, b) => a + b * b, 0)) || 1;
+    return v.map(x => x / norm);
+  },
+}));
 
 describe('parseSummary', () => {
   it('splits a structured summary into decision lines', () => {
@@ -108,5 +129,386 @@ describe('summary schema', () => {
     db.prepare(`DELETE FROM session_summaries`).run();
     expect(db.prepare(`SELECT rowid FROM session_summaries_fts WHERE session_summaries_fts MATCH 'other'`).all().length).toBe(0);
     db.close();
+  });
+});
+
+interface SeedOptions {
+  mains?: Array<{ ts: string; line?: number }>;
+  sidechain?: Array<{ ts: string; line?: number }>;
+  summary?: string | null;
+  mtime?: number;
+  project?: string;
+  cwd?: string;
+  session?: string;
+}
+
+describe('summary index fixtures', () => {
+  let dir: string;
+  let db: Database.Database;
+  let restore: () => void;
+  let seq = 0;
+
+  const archive = (name: string) => path.join(dir, 'archive', 'proj', `${name}.jsonl`);
+  const summaryFile = (name: string) => path.join(dir, 'archive', 'proj', `${name}-summary.txt`);
+  const count = (table: string) => (db.prepare(`SELECT COUNT(*) c FROM ${table}`).get() as { c: number }).c;
+  const ftsRows = () => count('session_summaries_fts_docsize');
+  const ftsHits = (word: string) =>
+    db.prepare(`SELECT rowid FROM session_summaries_fts WHERE session_summaries_fts MATCH ?`).all(word).length;
+  const marker = (name: string) =>
+    db.prepare('SELECT summary_mtime_ms, reason FROM session_summary_skips WHERE archive_path = ?').get(archive(name)) as
+      | { summary_mtime_ms: number; reason: string } | undefined;
+  const row = (name: string) =>
+    db.prepare('SELECT * FROM session_summaries WHERE archive_path = ?').get(archive(name)) as Record<string, any> | undefined;
+
+  function addExchange(name: string, ts: string, line: number, sidechain: boolean, o: SeedOptions = {}) {
+    db.prepare(`INSERT INTO exchanges (id, project, timestamp, user_message, assistant_message, archive_path,
+      line_start, line_end, is_sidechain, session_id, cwd, embedding_version) VALUES (?, ?, ?, 'u', 'a', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(`ex-${++seq}`, o.project ?? 'proj', ts, archive(name), line, line + 1, sidechain ? 1 : 0,
+        o.session ?? `sess-${name}`, o.cwd ?? '/repo/main', EMBEDDING_VERSION);
+  }
+
+  function seed(name: string, o: SeedOptions = {}) {
+    fs.mkdirSync(path.dirname(archive(name)), { recursive: true });
+    fs.writeFileSync(archive(name), '');
+    for (const m of o.mains ?? [{ ts: '2026-01-01T00:00:00.000Z' }]) addExchange(name, m.ts, m.line ?? 2, false, o);
+    for (const m of o.sidechain ?? []) addExchange(name, m.ts, m.line ?? 0, true, o);
+    if (o.summary !== null) {
+      write(name, o.summary ?? '<decisions>- use worktrees for alpha</decisions><changes>moved files</changes>', o.mtime);
+    }
+  }
+
+  function write(name: string, text: string, mtime = Date.now() / 1000 - 1000) {
+    fs.writeFileSync(summaryFile(name), text);
+    fs.utimesSync(summaryFile(name), mtime, mtime);
+  }
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'em-sum-idx-'));
+    process.env.TEST_DB_PATH = path.join(dir, 'test.db');
+    process.env.EPISODIC_MEMORY_CONFIG_DIR = path.join(dir, 'config');
+    db = initDatabase();
+    embedState.calls = [];
+    embedState.failOn = null;
+    restore = suppressConsole();
+  });
+
+  afterEach(() => {
+    restore();
+    db.close();
+    delete process.env.TEST_DB_PATH;
+    delete process.env.EPISODIC_MEMORY_CONFIG_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('summary reconcile', () => {
+    it('reconcile: writes one row with the first main exchange metadata, one FTS row and one vec row', async () => {
+      seed('a', {
+        mains: [{ ts: '2026-01-01T00:00:00.000Z', line: 2 }, { ts: '2026-01-02T00:00:00.000Z', line: 8 }],
+        sidechain: [{ ts: '2026-01-05T00:00:00.000Z', line: 0 }],
+        cwd: '/repo/main',
+        project: 'proj',
+        session: 'sess-a',
+      });
+      const first = db.prepare('SELECT id FROM exchanges WHERE archive_path = ? AND is_sidechain = 0 ORDER BY line_start LIMIT 1')
+        .get(archive('a')) as { id: string };
+
+      const result = await indexSummaries(db, {});
+
+      expect(result).toMatchObject({ indexed: 1, deleted: 0, embedFailed: 0, remaining: 0 });
+      expect(count('session_summaries')).toBe(1);
+      expect(ftsRows()).toBe(1);
+      expect(count('vec_session_summaries')).toBe(1);
+      const r = row('a')!;
+      expect(r).toMatchObject({
+        exchange_id: first.id, session_id: 'sess-a', project: 'proj', cwd: '/repo/main',
+        timestamp: '2026-01-02T00:00:00.000Z', decisions: 'use worktrees for alpha', changes: 'moved files',
+      });
+      expect(embedState.calls).toEqual(['Decisions: use worktrees for alpha\n\nChanges: moved files']);
+      const names = (db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>).map(i => i.name);
+      expect(names).toContain('idx_exchanges_cwd');
+    });
+
+    it('reconcile: embeds the body of a prose summary', async () => {
+      seed('p', { summary: 'We talked about caching.' });
+      await indexSummaries(db, {});
+      expect(embedState.calls).toEqual(['We talked about caching.']);
+      expect(row('p')!.decisions).toBe('');
+    });
+
+    it('reconcile: unchanged summary embeds nothing on a second run', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      embedState.calls = [];
+      const result = await indexSummaries(db, {});
+      expect(embedState.calls).toEqual([]);
+      expect(result).toMatchObject({ indexed: 0, deleted: 0, remaining: 0 });
+    });
+
+    it('reconcile: changed text replaces row, FTS and vec and drops the old words', async () => {
+      seed('a', { summary: '<decisions>- zebrafish migration</decisions>' });
+      await indexSummaries(db, {});
+      expect(ftsHits('zebrafish')).toBe(1);
+      write('a', '<decisions>- giraffe migration</decisions>', Date.now() / 1000 - 500);
+      await indexSummaries(db, {});
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([1, 1, 1]);
+      expect(ftsHits('zebrafish')).toBe(0);
+      expect(ftsHits('giraffe')).toBe(1);
+    });
+
+    it('reconcile: a summary that becomes a pointer is removed and marked', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      write('a', 'Same session as other-id', Date.now() / 1000 - 500);
+      const result = await indexSummaries(db, {});
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([0, 0, 0]);
+      expect(marker('a')?.reason).toBe('pointer');
+      expect(result.skipped.pointer).toBe(1);
+    });
+
+    it('reconcile: a deleted summary file removes everything and counts as deleted', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      fs.unlinkSync(summaryFile('a'));
+      const result = await indexSummaries(db, {});
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([0, 0, 0]);
+      expect(result.deleted).toBe(1);
+    });
+
+    it('reconcile: a deleted archive file removes everything and counts as deleted', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      fs.unlinkSync(archive('a'));
+      const result = await indexSummaries(db, {});
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([0, 0, 0]);
+      expect(result.deleted).toBe(1);
+    });
+
+    it('reconcile: a newer exchange updates the timestamp in place without embedding', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      const id = row('a')!.id;
+      addExchange('a', '2026-03-01T00:00:00.000Z', 9, false);
+      embedState.calls = [];
+      await indexSummaries(db, {});
+      expect(embedState.calls).toEqual([]);
+      expect(row('a')!.timestamp).toBe('2026-03-01T00:00:00.000Z');
+      expect(row('a')!.id).toBe(id);
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([1, 1, 1]);
+    });
+
+    it('reconcile: losing every main exchange removes the row and writes a no-main-exchange marker', async () => {
+      seed('a');
+      await indexSummaries(db, {});
+      db.prepare('DELETE FROM exchanges WHERE archive_path = ?').run(archive('a'));
+      const result = await indexSummaries(db, {});
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([0, 0, 0]);
+      expect(marker('a')?.reason).toBe('no-main-exchange');
+      expect(result.skipped['no-main-exchange']).toBe(1);
+    });
+  });
+
+  describe('summary skip', () => {
+    it('skip: writes a marker per reason and no row', async () => {
+      fs.mkdirSync(path.join(dir, 'archive', 'proj'), { recursive: true });
+      seed('sub/subagents/x');
+      seed('ptr', { summary: 'Same session as abc' });
+      seed('triv', { summary: 'Trivial conversation, nothing to keep' });
+      seed('unread', { summary: null });
+      fs.mkdirSync(summaryFile('unread')); // a directory: stat works, read fails
+      seed('side', { mains: [], sidechain: [{ ts: '2026-01-01T00:00:00.000Z' }] });
+      const mt = Math.trunc(fs.statSync(summaryFile('ptr')).mtimeMs);
+
+      const result = await indexSummaries(db, {});
+
+      expect(count('session_summaries')).toBe(0);
+      expect(embedState.calls).toEqual([]);
+      expect(result.skipped).toEqual({ subagents: 1, pointer: 1, trivial: 1, unreadable: 1, 'no-main-exchange': 1 });
+      expect(marker('sub/subagents/x')?.reason).toBe('subagents');
+      expect(marker('ptr')).toEqual({ summary_mtime_ms: mt, reason: 'pointer' });
+      expect(marker('triv')?.reason).toBe('trivial');
+      expect(marker('unread')?.reason).toBe('unreadable');
+      expect(marker('side')?.reason).toBe('no-main-exchange');
+    });
+
+    it('skip: a later main exchange indexes the summary and removes the marker', async () => {
+      seed('side', { mains: [], sidechain: [{ ts: '2026-01-01T00:00:00.000Z' }] });
+      await indexSummaries(db, {});
+      expect(marker('side')?.reason).toBe('no-main-exchange');
+      addExchange('side', '2026-02-01T00:00:00.000Z', 4, false);
+      const result = await indexSummaries(db, {});
+      expect(result.indexed).toBe(1);
+      expect(marker('side')).toBeUndefined();
+      expect(row('side')!.timestamp).toBe('2026-02-01T00:00:00.000Z');
+    });
+
+    it('skip: an unchanged marker is not rewritten or counted again', async () => {
+      seed('ptr', { summary: 'Same session as abc' });
+      await indexSummaries(db, {});
+      const result = await indexSummaries(db, {});
+      expect(result.skipped).toEqual({});
+    });
+  });
+
+  describe('summary embed failures', () => {
+    it('embed: a failing embedder keeps row and FTS, counts the failure, and the next run adds the vec row', async () => {
+      seed('a', { summary: '<decisions>- alpha topic</decisions>', mtime: Date.now() / 1000 - 300 });
+      seed('b', { summary: '<decisions>- broken topic</decisions>', mtime: Date.now() / 1000 - 200 });
+      seed('c', { summary: '<decisions>- gamma topic</decisions>', mtime: Date.now() / 1000 - 100 });
+      embedState.failOn = /broken/;
+
+      const first = await indexSummaries(db, {});
+      expect(first.embedFailed).toBe(1);
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([3, 3, 2]);
+
+      embedState.failOn = null;
+      embedState.calls = [];
+      const second = await indexSummaries(db, {});
+      expect(embedState.calls).toHaveLength(1);
+      expect(second.embedFailed).toBe(0);
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([3, 3, 3]);
+    });
+
+    it('embed: a missing vec row counts against the limit', async () => {
+      seed('a', { summary: '<decisions>- alpha topic</decisions>' });
+      seed('b', { summary: '<decisions>- broken topic</decisions>' });
+      embedState.failOn = /./;
+      await indexSummaries(db, {});
+      expect(count('vec_session_summaries')).toBe(0);
+      embedState.failOn = null;
+      const result = await indexSummaries(db, { limit: 1 });
+      expect(count('vec_session_summaries')).toBe(1);
+      expect(result.remaining).toBe(1);
+    });
+  });
+
+  describe('summary transaction', () => {
+    it('transaction: a failed write rolls the path back and the next run indexes it', async () => {
+      seed('a', { summary: '<decisions>- old words</decisions>' });
+      await indexSummaries(db, {});
+      write('a', '<decisions>- new words</decisions>', Date.now() / 1000 - 500);
+      db.exec(`CREATE TRIGGER boom BEFORE INSERT ON session_summaries BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+
+      await indexSummaries(db, {});
+
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([1, 1, 1]);
+      expect(row('a')!.decisions).toBe('old words');
+      expect(ftsHits('old')).toBe(1);
+
+      db.exec('DROP TRIGGER boom');
+      await indexSummaries(db, {});
+      expect(row('a')!.decisions).toBe('new words');
+      expect([count('session_summaries'), ftsRows(), count('vec_session_summaries')]).toEqual([1, 1, 1]);
+    });
+
+    it('transaction: batched writes roll back only the failing path', async () => {
+      seed('a', { summary: '<decisions>- aaa</decisions>' });
+      seed('b', { summary: '<decisions>- explode</decisions>' });
+      seed('c', { summary: '<decisions>- ccc</decisions>' });
+      db.exec(`CREATE TRIGGER boom BEFORE INSERT ON session_summaries WHEN new.decisions = 'explode'
+        BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+      await indexSummaries(db, { batchSize: 50 });
+      expect(count('session_summaries')).toBe(2);
+      expect(row('b')).toBeUndefined();
+    });
+  });
+
+  describe('summary limit', () => {
+    it('limit: embeds only the newest summaries and reports the rest as remaining', async () => {
+      for (let i = 1; i <= 5; i++) seed(`s${i}`, { mains: [{ ts: `2026-01-0${i}T00:00:00.000Z` }], summary: `<decisions>- topic ${i}</decisions>` });
+      const result = await indexSummaries(db, { limit: 2 });
+      expect(result.indexed).toBe(2);
+      expect(result.remaining).toBe(3);
+      expect(row('s5')).toBeDefined();
+      expect(row('s4')).toBeDefined();
+      expect(row('s3')).toBeUndefined();
+      expect(embedState.calls).toHaveLength(2);
+    });
+
+    it('limit: a zero deadline embeds nothing', async () => {
+      seed('a');
+      const result = await indexSummaries(db, { deadlineMs: 0 });
+      expect(embedState.calls).toEqual([]);
+      expect(result.remaining).toBe(1);
+      expect(count('session_summaries')).toBe(0);
+    });
+
+    it('limit: pointer markers need no embedding under a zero limit', async () => {
+      seed('ptr', { summary: 'Same session as abc' });
+      const result = await indexSummaries(db, { limit: 0 });
+      expect(result.skipped.pointer).toBe(1);
+    });
+
+    it('limit: reports progress per batch', async () => {
+      for (let i = 1; i <= 3; i++) seed(`s${i}`, { mains: [{ ts: `2026-01-0${i}T00:00:00.000Z` }] });
+      const seen: Array<{ indexed: number; total: number; remaining: number }> = [];
+      await indexSummaries(db, { batchSize: 2, onProgress: p => seen.push({ ...p }) });
+      expect(seen.at(-1)).toEqual({ indexed: 3, total: 3, remaining: 0 });
+      expect(seen.length).toBe(2);
+    });
+  });
+
+  describe('summary cli', () => {
+    const lockPath = () => path.join(path.dirname(getSyncLogPath()), 'episodic-memory-sync.lock');
+    let out: string[];
+    let errOut: string[];
+    let logSpy: ReturnType<typeof vi.spyOn>;
+    let errSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      restore();
+      out = [];
+      errOut = [];
+      logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => { out.push(a.join(' ')); });
+      errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => { errOut.push(a.join(' ')); });
+      restore = () => { logSpy.mockRestore(); errSpy.mockRestore(); };
+    });
+
+    it('cli: index --summaries refuses other flags with exit 2', async () => {
+      expect(await summariesCommand(['--summaries', '--force'])).toBe(2);
+      expect(await summariesCommand(['--summaries', '--no-summaries'])).toBe(2);
+    });
+
+    it('cli: index --summaries prints the holder and exits 1 while the lock is held', async () => {
+      const held = acquireFileLock(lockPath())!;
+      try {
+        expect(await summariesCommand(['--summaries'])).toBe(1);
+        expect(out.concat(errOut).join('\n')).toContain(`pid ${process.pid}`);
+      } finally {
+        releaseFileLock(held);
+      }
+    });
+
+    it('cli: runSync indexes at most 500 summaries and logs the summaries line', async () => {
+      db.exec('BEGIN');
+      fs.mkdirSync(path.join(dir, 'archive', 'proj'), { recursive: true });
+      for (let i = 0; i < 502; i++) {
+        const name = `n${String(i).padStart(3, '0')}`;
+        seed(name, { mains: [{ ts: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() }], summary: `<decisions>- topic ${i}</decisions>` });
+      }
+      db.exec('COMMIT');
+      db.close();
+      process.env.TEST_ARCHIVE_DIR = path.join(dir, 'empty-archive');
+      process.env.TEST_PROJECTS_DIR = path.join(dir, 'empty-projects');
+      fs.mkdirSync(process.env.TEST_PROJECTS_DIR, { recursive: true });
+      try {
+        await runSync({ skipSummaries: true });
+      } finally {
+        delete process.env.TEST_ARCHIVE_DIR;
+        delete process.env.TEST_PROJECTS_DIR;
+      }
+      db = initDatabase();
+      expect(count('session_summaries')).toBe(500);
+      const names = (db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>).map(i => i.name);
+      expect(names).toContain('idx_exchanges_cwd');
+      const stats = await getIndexStats(process.env.TEST_DB_PATH);
+      expect(stats.summaryIndex).toEqual({ indexed: 500, skipped: 0, missingVectors: 0 });
+      const report = buildStatusReport({
+        dbPath: 'x', dbExists: true, nativeBindingOk: true, stats, staleEmbeddings: 0, poison: 0,
+        apiEnvSet: false, now: new Date().toISOString(),
+      });
+      expect(report.text).toContain('500 indexed · 0 skipped · 0 missing vectors');
+      const lines = out.concat(errOut).filter(l => l.includes('summaries: indexed'));
+      expect(lines).toEqual(['summaries: indexed 500, skipped 0, deleted 0, embed failures 0, remaining 2']);
+    });
   });
 });

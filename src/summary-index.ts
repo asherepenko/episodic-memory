@@ -1,3 +1,7 @@
+import fs from 'fs';
+import type Database from 'better-sqlite3';
+import { generatePassageEmbedding } from './embeddings.js';
+
 export type SummaryKind = 'structured' | 'prose' | 'pointer' | 'trivial';
 
 export interface ParsedSummary {
@@ -38,4 +42,266 @@ export function parseSummary(text: string): ParsedSummary {
   else if (trimmed.startsWith('Trivial conversation')) kind = 'trivial';
 
   return { kind, decisions, changes, body };
+}
+
+export interface IndexSummariesResult {
+  indexed: number;
+  skipped: Record<string, number>;
+  deleted: number;
+  embedFailed: number;
+  remaining: number;
+}
+
+interface MainExchange {
+  exchange_id: string;
+  session_id: string | null;
+  project: string | null;
+  cwd: string | null;
+  timestamp: string;
+}
+
+interface IndexedRow extends MainExchange {
+  summary_mtime_ms: number;
+}
+
+interface Marker {
+  summary_mtime_ms: number;
+  reason: string;
+}
+
+type Action =
+  | { kind: 'delete'; path: string; hadRow: boolean }
+  | { kind: 'skip'; path: string; reason: string; mtime: number }
+  | { kind: 'meta'; path: string; meta: MainExchange }
+  | { kind: 'index'; path: string; mtime: number; meta: MainExchange; parsed: ParsedSummary; text: string };
+
+const META_FIELDS = ['exchange_id', 'session_id', 'project', 'cwd', 'timestamp'] as const;
+
+export function summaryPathFor(archivePath: string): string {
+  return (archivePath.endsWith('.jsonl') ? archivePath.slice(0, -'.jsonl'.length) : archivePath) + '-summary.txt';
+}
+
+function sameMeta(a: MainExchange, b: MainExchange): boolean {
+  return META_FIELDS.every(f => (a[f] ?? null) === (b[f] ?? null));
+}
+
+function embedText(parsed: ParsedSummary): string {
+  return parsed.kind === 'structured'
+    ? `Decisions: ${parsed.decisions.join('\n')}\n\nChanges: ${parsed.changes}`
+    : parsed.body;
+}
+
+function statMtime(file: string): number | undefined {
+  try {
+    return Math.trunc(fs.statSync(file).mtimeMs);
+  } catch {
+    return undefined;
+  }
+}
+
+interface Snapshot {
+  paths: string[];
+  rows: Map<string, IndexedRow>;
+  markers: Map<string, Marker>;
+  vecIds: Set<string>;
+  mains: Map<string, MainExchange>;
+}
+
+function takeSnapshot(db: Database.Database): Snapshot {
+  const newestFirst = (db.prepare(
+    'SELECT archive_path FROM exchanges GROUP BY archive_path ORDER BY MAX(timestamp) DESC',
+  ).all() as Array<{ archive_path: string }>).map(r => r.archive_path);
+
+  const rows = new Map<string, IndexedRow>();
+  for (const r of db.prepare(
+    'SELECT archive_path, exchange_id, session_id, project, cwd, timestamp, summary_mtime_ms FROM session_summaries',
+  ).all() as Array<IndexedRow & { archive_path: string }>) rows.set(r.archive_path, r);
+
+  const markers = new Map<string, Marker>();
+  for (const m of db.prepare(
+    'SELECT archive_path, summary_mtime_ms, reason FROM session_summary_skips',
+  ).all() as Array<Marker & { archive_path: string }>) markers.set(m.archive_path, m);
+
+  const vecIds = new Set((db.prepare('SELECT id FROM vec_session_summaries').all() as Array<{ id: string }>).map(r => r.id));
+
+  const mains = new Map<string, MainExchange>();
+  for (const r of db.prepare(`
+    SELECT e.archive_path AS path, e.id AS exchange_id, e.session_id, e.project, e.cwd, m.max_ts AS timestamp
+    FROM exchanges e
+    JOIN (
+      SELECT archive_path, MIN(line_start) AS first_line, MAX(timestamp) AS max_ts
+      FROM exchanges WHERE COALESCE(is_sidechain, 0) = 0 GROUP BY archive_path
+    ) m ON m.archive_path = e.archive_path AND e.line_start = m.first_line
+    WHERE COALESCE(e.is_sidechain, 0) = 0
+    ORDER BY e.id
+  `).all() as Array<MainExchange & { path: string }>) {
+    if (!mains.has(r.path)) mains.set(r.path, r);
+  }
+
+  // Paths no exchange mentions any more still need their rows and markers reconciled.
+  const seen = new Set(newestFirst);
+  const paths = [...newestFirst];
+  for (const p of [...rows.keys(), ...markers.keys()]) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      paths.push(p);
+    }
+  }
+  return { paths, rows, markers, vecIds, mains };
+}
+
+function planPath(snap: Snapshot, archivePath: string): Action | null {
+  const row = snap.rows.get(archivePath);
+  const marker = snap.markers.get(archivePath);
+  const known = row !== undefined || marker !== undefined;
+  const summaryFile = summaryPathFor(archivePath);
+  const mtime = statMtime(summaryFile);
+
+  if (mtime === undefined || !fs.existsSync(archivePath)) {
+    return known ? { kind: 'delete', path: archivePath, hadRow: row !== undefined } : null;
+  }
+
+  const skip = (reason: string): Action | null =>
+    !row && marker?.reason === reason && marker.summary_mtime_ms === mtime
+      ? null
+      : { kind: 'skip', path: archivePath, reason, mtime };
+
+  if (/[\\/]subagents[\\/]/.test(archivePath)) return skip('subagents');
+  const meta = snap.mains.get(archivePath);
+  if (!meta) return skip('no-main-exchange');
+
+  const fileUnchanged = row?.summary_mtime_ms === mtime;
+  const markerUnchanged = !row && marker?.summary_mtime_ms === mtime && marker.reason !== 'no-main-exchange';
+  if (markerUnchanged) return null;
+  if (row && fileUnchanged && snap.vecIds.has(archivePath)) {
+    return sameMeta(row, meta) ? null : { kind: 'meta', path: archivePath, meta };
+  }
+
+  let raw: string;
+  try {
+    raw = fs.readFileSync(summaryFile, 'utf-8');
+  } catch {
+    return skip('unreadable');
+  }
+  const parsed = parseSummary(raw);
+  if (parsed.kind === 'pointer') return skip('pointer');
+  if (parsed.kind === 'trivial' || (parsed.kind === 'prose' && parsed.body === '')) return skip('trivial');
+  return { kind: 'index', path: archivePath, mtime, meta, parsed, text: embedText(parsed) };
+}
+
+function prepareWrites(db: Database.Database) {
+  const delRow = db.prepare('DELETE FROM session_summaries WHERE archive_path = ?');
+  const delVec = db.prepare('DELETE FROM vec_session_summaries WHERE id = ?');
+  const delMarker = db.prepare('DELETE FROM session_summary_skips WHERE archive_path = ?');
+  const insMarker = db.prepare('INSERT INTO session_summary_skips (archive_path, summary_mtime_ms, reason) VALUES (?, ?, ?)');
+  const insRow = db.prepare(`INSERT INTO session_summaries
+    (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insVec = db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)');
+  const updMeta = db.prepare(`UPDATE session_summaries
+    SET exchange_id = ?, session_id = ?, project = ?, cwd = ?, timestamp = ? WHERE archive_path = ?`);
+
+  const clear = (p: string) => {
+    delRow.run(p);
+    delVec.run(p);
+    delMarker.run(p);
+  };
+
+  return (action: Action, vec: number[] | null): void => {
+    if (action.kind === 'meta') {
+      const m = action.meta;
+      updMeta.run(m.exchange_id, m.session_id, m.project, m.cwd, m.timestamp, action.path);
+      return;
+    }
+    clear(action.path);
+    if (action.kind === 'skip') {
+      insMarker.run(action.path, action.mtime, action.reason);
+    } else if (action.kind === 'index') {
+      const { meta, parsed } = action;
+      insRow.run(action.path, meta.exchange_id, meta.session_id, meta.project, meta.cwd, meta.timestamp,
+        parsed.decisions.join('\n'), parsed.changes, parsed.body, action.mtime);
+      if (vec) insVec.run(action.path, Buffer.from(new Float32Array(vec).buffer));
+    }
+  };
+}
+
+/**
+ * The only writer of the summary index. Compares every summary file with the
+ * index and fixes the difference: new or changed files are indexed, files that
+ * became pointers or trivial, or lost their main exchanges, are removed and
+ * marked, and files that vanished are deleted. Safe to kill at any point: each
+ * path is one transaction. `limit` and `deadlineMs` cap embeddings only.
+ */
+export async function indexSummaries(
+  db: Database.Database,
+  opts: {
+    limit?: number;
+    deadlineMs?: number;
+    /** paths written per transaction; the sync phase uses 1, the CLI 50 */
+    batchSize?: number;
+    onProgress?: (p: { indexed: number; total: number; remaining: number }) => void;
+  },
+): Promise<IndexSummariesResult> {
+  db.exec('CREATE INDEX IF NOT EXISTS idx_exchanges_cwd ON exchanges(cwd)');
+
+  const snap = takeSnapshot(db);
+  const actions: Action[] = [];
+  for (const p of snap.paths) {
+    const action = planPath(snap, p);
+    if (action) actions.push(action);
+  }
+
+  const limit = opts.limit ?? Infinity;
+  const deadlineMs = opts.deadlineMs ?? Infinity;
+  const batchSize = Math.max(1, opts.batchSize ?? 1);
+  const startedAt = Date.now();
+  const total = actions.filter(a => a.kind === 'index').length;
+  const result: IndexSummariesResult = { indexed: 0, skipped: {}, deleted: 0, embedFailed: 0, remaining: 0 };
+  const write = prepareWrites(db);
+  let embedded = 0;
+
+  for (let i = 0; i < actions.length; i += batchSize) {
+    const batch: Array<{ action: Action; vec: number[] | null }> = [];
+    for (const action of actions.slice(i, i + batchSize)) {
+      let vec: number[] | null = null;
+      if (action.kind === 'index') {
+        if (embedded >= limit || Date.now() - startedAt >= deadlineMs) {
+          result.remaining++;
+          continue;
+        }
+        embedded++;
+        try {
+          vec = await generatePassageEmbedding(action.text);
+        } catch (err) {
+          result.embedFailed++;
+          console.error(`episodic-memory: embedding failed for ${action.path}: ${err instanceof Error ? err.message : err}`);
+        }
+      }
+      batch.push({ action, vec });
+    }
+
+    db.transaction(() => {
+      for (const { action, vec } of batch) {
+        try {
+          db.transaction(() => write(action, vec))();
+        } catch (err) {
+          result.skipped['write-failed'] = (result.skipped['write-failed'] ?? 0) + 1;
+          console.error(`episodic-memory: summary write failed for ${action.path}: ${err instanceof Error ? err.message : err}`);
+          continue;
+        }
+        if (action.kind === 'index') result.indexed++;
+        else if (action.kind === 'delete' && action.hadRow) result.deleted++;
+        else if (action.kind === 'skip') result.skipped[action.reason] = (result.skipped[action.reason] ?? 0) + 1;
+      }
+    })();
+
+    opts.onProgress?.({ indexed: result.indexed, total, remaining: result.remaining });
+  }
+
+  return result;
+}
+
+export function formatSummaryIndexLine(r: IndexSummariesResult): string {
+  const skipped = Object.values(r.skipped).reduce((a, b) => a + b, 0);
+  return `summaries: indexed ${r.indexed}, skipped ${skipped}, deleted ${r.deleted}, embed failures ${r.embedFailed}, remaining ${r.remaining}`;
 }

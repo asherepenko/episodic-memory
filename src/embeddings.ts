@@ -245,6 +245,11 @@ export async function generateExchangeEmbedding(
   return generateEmbedding(ACTIVE_MODEL.passagePrefix + combined);
 }
 
+/** Embed a passage that is not an exchange, such as a session summary. */
+export async function generatePassageEmbedding(text: string): Promise<number[]> {
+  return generateEmbedding(ACTIVE_MODEL.passagePrefix + text);
+}
+
 /**
  * Convert an L2 (Euclidean) distance between two unit-normalized vectors
  * into a cosine similarity in [-1, 1].
