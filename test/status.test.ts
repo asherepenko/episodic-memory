@@ -72,6 +72,13 @@ describe('buildStatusReport', () => {
     expect(r.text).toContain('             84 done · 16 pending · 2 failed\n');
   });
 
+  it('keeps a space between the summary index label and its counts', () => {
+    const r = buildStatusReport(input({
+      stats: { ...EMPTY_STATS, totalConversations: 1, summaryIndex: { indexed: 7740, skipped: 17937, missingVectors: 0 } },
+    }));
+    expect(r.text).toContain(' Decisions   7,740 indexed · 17,937 skipped · 0 missing vectors\n');
+  });
+
   it('lists stale embeddings and failed summaries with their fixes, without flipping health', () => {
     const r = buildStatusReport(input({ staleEmbeddings: 42, poison: 3 }));
     expect(r.text).toContain('⚠ 42 exchanges on an old model');

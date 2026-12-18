@@ -39,7 +39,7 @@ export function renderStatus(ui, input) {
         more(parts.join(' · '));
     }
     if (stats.summaryIndex)
-        field('Summary index', formatSummaryIndex(stats.summaryIndex));
+        field('Decisions', formatSummaryIndex(stats.summaryIndex));
     field('Embeddings', input.staleEmbeddings > 0
         ? `${ui.paint('yellow', '⚠')} ${plural(input.staleEmbeddings, 'exchange')} on an old model`
         : `${mark(true)} all current`);

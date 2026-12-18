@@ -69,7 +69,7 @@ export function renderStatus(ui: Ui, input: StatusInput): boolean {
     more(parts.join(' · '));
   }
 
-  if (stats.summaryIndex) field('Summary index', formatSummaryIndex(stats.summaryIndex));
+  if (stats.summaryIndex) field('Decisions', formatSummaryIndex(stats.summaryIndex));
 
   field('Embeddings', input.staleEmbeddings > 0
     ? `${ui.paint('yellow', '⚠')} ${plural(input.staleEmbeddings, 'exchange')} on an old model`
