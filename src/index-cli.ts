@@ -144,7 +144,9 @@ async function rebuild(): Promise<void> {
 async function main() {
   try {
     if (process.argv.includes('--summaries')) {
-      process.exit(await summariesCommand(process.argv.slice(2)));
+      // index-conversations injects `index-all` when no command word is given.
+      const args = process.argv.slice(2);
+      process.exit(await summariesCommand(args[0] === 'index-all' ? args.slice(1) : args));
     }
     switch (command) {
       case 'index-session':
