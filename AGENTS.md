@@ -5,7 +5,7 @@ Semantic search over agent conversations. Forked from obra/episodic-memory.
 ```bash
 npm install           # native deps; postinstall verifies the better-sqlite3 binding
 npm run build         # tsc + esbuild bundle → dist/
-npm test              # vitest, 30s default timeout
+npm test              # vitest, 120s default test and hook timeout
 npm run test:watch
 ```
 
