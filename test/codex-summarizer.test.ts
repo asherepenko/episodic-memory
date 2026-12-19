@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { SUMMARIZER_CONTEXT_MARKER } from '../src/constants.js';
 import {
   buildCodexSummaryPrompt,
   buildCodexSummarizerCommand,
@@ -109,6 +110,10 @@ describe('buildCodexSummaryPrompt', () => {
     expect(prompt).toContain('ephemeral Codex fork');
     expect(prompt).toContain('reasoning');
     expect(prompt).toContain('Do not inspect files');
+    expect(prompt.startsWith(SUMMARIZER_CONTEXT_MARKER)).toBe(true);
     expect(prompt).toContain('<summary>');
+    expect(prompt).toContain('<changes>');
+    expect(prompt).toContain('<decisions>');
+    expect(prompt).toContain('<corrections>');
   });
 });

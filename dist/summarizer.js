@@ -105,7 +105,7 @@ export function formatConversationText(exchanges) {
         return `User: ${ex.userMessage}\n\nAgent: ${ex.assistantMessage}`;
     }).join('\n\n---\n\n');
 }
-function extractSummary(text) {
+export function extractSummary(text) {
     const match = text.match(/<summary>(.*?)<\/summary>/s);
     if (match) {
         return match[1].trim();
@@ -267,76 +267,117 @@ const COMMON_RULES = `Rules:
 - Be specific: name files, modules, libraries, decisions. Avoid generic phrases.
 - Skip raw logs, stack traces, exact error strings — capture intent and outcome.
 - Use past-tense, active voice. One concrete claim per element.`;
-function buildShortPrompt(conversationText) {
+export const CORRECTIONS_SCHEMA = 'one line per time the user corrected the agent, in the form `action :: correction :: fix` (what the agent did :: what the user said :: what the agent did instead). Empty tag if none.';
+export function buildShortPrompt(conversationText) {
     return `${SUMMARIZER_CONTEXT_MARKER}.
 
 Write a one-line label (≤25 words) capturing what this short conversation accomplished. Output in <summary></summary>.
+After the label, inside <summary>, add a REQUIRED <corrections></corrections> block: ${CORRECTIONS_SCHEMA} Leave the block empty when the user never corrected the agent.
 
 ${COMMON_RULES}
 
-Examples:
-<summary>Renamed FeedRepository.fetchPage() to loadPage() across 4 callers; tests still green.</summary>
-<summary>Diagnosed flaky CI run on main; root cause was missing TZ=UTC in Postgres container.</summary>
-<summary>Added retry-with-backoff wrapper around Stripe webhook verification; 3 unit tests added.</summary>
+Example:
+<summary>Renamed FeedRepository.fetchPage() to loadPage() across 4 callers; tests still green.
+<corrections>
+renamed only the interface :: "the callers too" :: updated all 4 callers
+</corrections></summary>
+
+Example:
+<summary>Diagnosed flaky CI run on main; root cause was missing TZ=UTC in Postgres container.
+<corrections>
+blamed test ordering :: "it only fails on CI" :: compared container env and found the TZ gap
+</corrections></summary>
 
 Conversation:
 ${conversationText}`;
 }
-function buildMediumPrompt(conversationText, includeText) {
+export function buildMediumPrompt(conversationText, includeText) {
     return `${SUMMARIZER_CONTEXT_MARKER}.
 
 Summarize this conversation. Output exactly this XML structure:
 
 <summary>
   <changes>2-3 sentences on what was built/changed/refactored. Name files, functions, modules.</changes>
-  <decisions>Key technical decisions or trade-offs. Use "decided X over Y because Z" form. Empty tag if none.</decisions>
+  <decisions>Key technical decisions or trade-offs, one per line. Use "decided X over Y because Z" form. Empty tag if none.</decisions>
+  <corrections>${CORRECTIONS_SCHEMA}</corrections>
   <blockers>Open problems, dead ends, or current state if mid-flight. Empty tag if all resolved.</blockers>
 </summary>
 
 ${COMMON_RULES}
 
-Examples:
-
+Example:
 <summary>
   <changes>Added OfflineFirstFeedRepository in feature/feed/impl backed by Room (FeedDao) and a Retrofit FeedApi. Wired into FeedViewModel via Hilt.</changes>
-  <decisions>Decided NetworkBoundResource pattern over manual Flow.combine because the team already uses it in PostRepository. Picked SQLite FTS over LIKE search for offline query path.</decisions>
+  <decisions>
+Decided NetworkBoundResource pattern over manual Flow.combine because the team already uses it in PostRepository.
+Picked SQLite FTS over LIKE search for offline query path.
+  </decisions>
+  <corrections>
+added a new cache layer :: "reuse the Room DAO we already have" :: wired FeedDao directly
+  </corrections>
   <blockers>Pagination cursor handling unfinished — last-page detection still uses size==0 heuristic.</blockers>
 </summary>
 
+Example:
 <summary>
   <changes>Diagnosed sync hang in episodic-memory; added AbortController + 180s timeout in summarizer.ts, structured logger writing to sync.log, and bounded concurrency pool (default 2).</changes>
-  <decisions>Decided against direct Anthropic SDK because Andrew wants subscription auth. Picked settingSources:[] + mcpServers:{} to strip MCP cold-start.</decisions>
+  <decisions>
+Decided against direct Anthropic SDK because Andrew wants subscription auth.
+Picked settingSources:[] + mcpServers:{} to strip MCP cold-start.
+  </decisions>
+  <corrections>
+raised the timeout to 600s :: "a hang is a bug, not a slow call" :: added AbortController with a 180s cap
+  </corrections>
   <blockers></blockers>
 </summary>
 
 ${includeText ? 'Conversation:\n' + conversationText : ''}`;
 }
-function buildChunkPrompt(chunkText, chunkNum, totalChunks) {
+export function buildChunkPrompt(chunkText, chunkNum, totalChunks) {
     return `${SUMMARIZER_CONTEXT_MARKER}.
 
 Summarize part ${chunkNum}/${totalChunks} of a long conversation in ≤3 sentences. Capture concrete actions and decisions only.
+Inside <summary>, after the sentences, add a <corrections></corrections> block: ${CORRECTIONS_SCHEMA}
 
 ${COMMON_RULES}
 
 Output: <summary>...</summary>
 
-Example: <summary>Implemented HID keyboard for ESP32 in main.c. Fixed Bluetooth controller init crash by raising BT_CTRL_HCI_TL_BUF_SIZE from 256 to 512.</summary>
+Example:
+<summary>Implemented HID keyboard for ESP32 in main.c. Fixed Bluetooth controller init crash by raising BT_CTRL_HCI_TL_BUF_SIZE from 256 to 512.
+<corrections>
+patched the HID report map :: "the crash is in controller init" :: raised BT_CTRL_HCI_TL_BUF_SIZE
+</corrections></summary>
 
 Conversation part:
 ${chunkText}`;
 }
-function buildSynthesisPrompt(chunkSummaries) {
+export function buildSynthesisPrompt(chunkSummaries) {
     return `${SUMMARIZER_CONTEXT_MARKER}.
 
-Synthesize these part-summaries into one cohesive XML summary using the schema below.
+Synthesize these part-summaries into one cohesive XML summary using the schema below. Merge the part summaries' corrections into your own <corrections> block, dropping duplicates.
 
 <summary>
   <changes>2-4 sentences spanning the whole session. Name files/modules.</changes>
-  <decisions>Key decisions across all parts. Empty tag if none.</decisions>
+  <decisions>Key decisions across all parts, one per line. Empty tag if none.</decisions>
+  <corrections>${CORRECTIONS_SCHEMA}</corrections>
   <blockers>Open problems or current state at session end. Empty tag if resolved.</blockers>
 </summary>
 
 ${COMMON_RULES}
+
+Example:
+<summary>
+  <changes>Migrated the sync pipeline to a lock-based runner in sync.ts and added a rerun marker.</changes>
+  <decisions>
+Decided a lock file over a pid check because stale pids are common.
+Kept the rerun marker separate from the lock so a losing run can request a retry.
+  </decisions>
+  <corrections>
+polled the pid :: "pids get reused" :: switched to a lock file
+  </corrections>
+  <blockers></blockers>
+</summary>
 
 Part summaries:
 ${chunkSummaries.map((s, i) => `${i + 1}. ${s}`).join('\n')}

@@ -7978,8 +7978,15 @@ function ensureSummaryTables(db) {
         decisions TEXT,
         changes TEXT,
         body TEXT,
-        summary_mtime_ms INTEGER
+        summary_mtime_ms INTEGER,
+        corrections TEXT,
+        change_seq INTEGER
       );
+      CREATE TABLE IF NOT EXISTS summary_change_seq (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO summary_change_seq (id, value) VALUES (1, 0);
       CREATE INDEX IF NOT EXISTS idx_session_summaries_cwd ON session_summaries(cwd);
       CREATE VIRTUAL TABLE IF NOT EXISTS session_summaries_fts USING fts5(
         decisions, changes, body,
@@ -8010,7 +8017,14 @@ function ensureSummaryTables(db) {
         reason TEXT
       );
     `);
-  })();
+    const have = new Set(
+      db.prepare(`SELECT name FROM pragma_table_info('session_summaries')`).all().map((c) => c.name)
+    );
+    for (const [name, type] of [["corrections", "TEXT"], ["change_seq", "INTEGER"]]) {
+      if (!have.has(name)) db.exec(`ALTER TABLE session_summaries ADD COLUMN ${name} ${type}`);
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_session_summaries_change_seq ON session_summaries(change_seq)");
+  }).immediate();
 }
 function ensureIndexedFilesTable(db) {
   const exists = db.prepare(

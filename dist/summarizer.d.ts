@@ -38,6 +38,7 @@ export declare function getApiEnv(): Record<string, string | undefined> | undefi
  */
 export declare function shouldSkipReentrantSync(): boolean;
 export declare function formatConversationText(exchanges: ConversationExchange[]): string;
+export declare function extractSummary(text: string): string;
 /**
  * Resolve the model to pass into Codex `thread/fork` for summarization.
  *
@@ -59,6 +60,11 @@ export declare function getCodexModel(_exchanges: ConversationExchange[]): strin
  * empty assistant outputs.
  */
 export declare function detectTrivial(exchanges: ConversationExchange[]): string | null;
+export declare const CORRECTIONS_SCHEMA = "one line per time the user corrected the agent, in the form `action :: correction :: fix` (what the agent did :: what the user said :: what the agent did instead). Empty tag if none.";
+export declare function buildShortPrompt(conversationText: string): string;
+export declare function buildMediumPrompt(conversationText: string, includeText: boolean): string;
+export declare function buildChunkPrompt(chunkText: string, chunkNum: number, totalChunks: number): string;
+export declare function buildSynthesisPrompt(chunkSummaries: string[]): string;
 export interface SummarizeOptions {
     sessionId?: string;
     /** Pre-existing chunk summaries (resumption from a previous run). */

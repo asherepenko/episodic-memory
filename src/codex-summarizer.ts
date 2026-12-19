@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import { createInterface } from 'readline';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { VERSION } from './version.js';
-import { getApiEnv } from './summarizer.js';
+import { getApiEnv, CORRECTIONS_SCHEMA } from './summarizer.js';
 import {
   codexVersionRequirementMessage,
   parseCodexCliVersion,
@@ -26,23 +26,29 @@ You are running in an ephemeral Codex fork of an existing session. Use the forke
 
 Do not inspect files, run commands, search the web, or modify state. Use only the conversation context already available in this forked session.
 
-Output ONLY a <summary></summary> block. Summarize what happened in 2-4 sentences.
+Output ONLY a <summary></summary> block with this XML structure:
 
-Include:
-- What was built/changed/discussed (be specific)
-- Key technical decisions or approaches
-- Problems solved or current state
+<summary>
+  <changes>2-3 sentences on what was built/changed/discussed. Name files, functions, modules.</changes>
+  <decisions>Key technical decisions or trade-offs, one per line. Use "decided X over Y because Z" form. Empty tag if none.</decisions>
+  <corrections>${CORRECTIONS_SCHEMA}</corrections>
+  <blockers>Open problems, dead ends, or current state if mid-flight. Empty tag if all resolved.</blockers>
+</summary>
 
-Exclude:
-- Apologies, meta-commentary, or your questions
-- Raw logs or debug output
-- Generic descriptions - focus on what makes THIS conversation unique
+Be specific and skip raw logs or generic descriptions. Never include apologies, meta-commentary, or questions to the user.
 
-Good:
-<summary>Built JWT authentication for React app with refresh tokens and protected routes. Fixed token expiration bug by implementing refresh-during-request logic.</summary>
-
-Bad:
-<summary>I apologize. The conversation discussed authentication and various approaches were considered...</summary>`;
+Example:
+<summary>
+  <changes>Built JWT authentication for a React app with refresh tokens and protected routes.</changes>
+  <decisions>
+Decided refresh-during-request over a background timer because it avoids stale tokens.
+Picked httpOnly cookies over localStorage for the refresh token.
+  </decisions>
+  <corrections>
+stored the token in localStorage :: "keep it out of JS reach" :: moved it to an httpOnly cookie
+  </corrections>
+  <blockers></blockers>
+</summary>`;
 }
 
 export function buildCodexSummarizerCommand(args: {
