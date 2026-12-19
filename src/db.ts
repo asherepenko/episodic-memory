@@ -323,6 +323,8 @@ export function ensureSummaryTables(db: Database.Database): void {
   // A migrated database must open without the write lock, or read-only callers
   // would block (and fail with SQLITE_BUSY) while a sync is writing.
   if (summarySchemaIsCurrent(db)) return;
+  // Adding a table, index, trigger or column below? Add it to SUMMARY_OBJECTS or
+  // the column check in summarySchemaIsCurrent, or existing databases never get it.
   db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS session_summaries (
