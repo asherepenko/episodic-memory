@@ -49,6 +49,21 @@ export function normalizeRepo(repo: string): string | undefined {
   return trimmed === '' ? undefined : trimmed;
 }
 
+/**
+ * A condition matching rows whose `<alias>.cwd` is `repo`, a path under it,
+ * or one of its `<repo>__worktrees/*` checkouts. `repo` must already be
+ * normalized. '/' is 0x2F and '0' is 0x30, so [R/, R0) is exactly "starts
+ * with R/"; ranges need no LIKE escaping and can use the cwd index.
+ */
+export function repoCwdClause(alias: string, repo: string): { sql: string; params: string[] } {
+  const cwd = `${alias}.cwd`;
+  const wt = `${repo}__worktrees`;
+  return {
+    sql: `(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`,
+    params: [repo, `${repo}/`, `${repo}0`, `${wt}/`, `${wt}0`],
+  };
+}
+
 /** Candidate pool size when reranking: retrieve more, rerank, keep top `limit`. */
 const RERANK_POOL = 50;
 
@@ -92,12 +107,9 @@ function buildSearchFilters(options: SearchOptions, alias: 'e' | 's' = 'e'): { s
     params.push(options.session_id);
   }
   if (options.repo) {
-    // '/' is 0x2F and '0' is 0x30, so [R/, R0) is exactly "starts with R/";
-    // ranges need no LIKE escaping and can use the cwd index.
-    const cwd = `${alias}.cwd`;
-    parts.push(`(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`);
-    const wt = `${options.repo}__worktrees`;
-    params.push(options.repo, `${options.repo}/`, `${options.repo}0`, `${wt}/`, `${wt}0`);
+    const clause = repoCwdClause(alias, options.repo);
+    parts.push(clause.sql);
+    params.push(...clause.params);
   }
   if (options.git_branch) {
     // session_summaries has no branch column; a summary carries its mapped exchange's branch.

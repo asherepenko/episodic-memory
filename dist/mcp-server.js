@@ -32157,6 +32157,14 @@ function normalizeRepo(repo) {
   const trimmed = repo.replace(/\/+$/, "");
   return trimmed === "" ? void 0 : trimmed;
 }
+function repoCwdClause(alias, repo) {
+  const cwd = `${alias}.cwd`;
+  const wt2 = `${repo}__worktrees`;
+  return {
+    sql: `(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`,
+    params: [repo, `${repo}/`, `${repo}0`, `${wt2}/`, `${wt2}0`]
+  };
+}
 var RERANK_POOL = 50;
 var rerankUnavailable = false;
 async function tryRerank(query, passages) {
@@ -32190,10 +32198,9 @@ function buildSearchFilters(options, alias = "e") {
     params.push(options.session_id);
   }
   if (options.repo) {
-    const cwd = `${alias}.cwd`;
-    parts.push(`(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`);
-    const wt2 = `${options.repo}__worktrees`;
-    params.push(options.repo, `${options.repo}/`, `${options.repo}0`, `${wt2}/`, `${wt2}0`);
+    const clause = repoCwdClause(alias, options.repo);
+    parts.push(clause.sql);
+    params.push(...clause.params);
   }
   if (options.git_branch) {
     parts.push(alias === "e" ? "e.git_branch = ?" : "s.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)");

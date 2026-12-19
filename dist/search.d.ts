@@ -24,6 +24,16 @@ export interface SearchOptions {
  */
 export declare function normalizeRepo(repo: string): string | undefined;
 /**
+ * A condition matching rows whose `<alias>.cwd` is `repo`, a path under it,
+ * or one of its `<repo>__worktrees/*` checkouts. `repo` must already be
+ * normalized. '/' is 0x2F and '0' is 0x30, so [R/, R0) is exactly "starts
+ * with R/"; ranges need no LIKE escaping and can use the cwd index.
+ */
+export declare function repoCwdClause(alias: string, repo: string): {
+    sql: string;
+    params: string[];
+};
+/**
  * Convert an L2 (Euclidean) distance from sqlite-vec into a cosine similarity.
  *
  * The math lives in the Embedder (`EMBEDDER.distanceToSimilarity`), co-located
