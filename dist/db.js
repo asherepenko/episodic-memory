@@ -260,7 +260,8 @@ export function ensureLexicalIndex(db) {
         }
     })();
 }
-const SUMMARY_OBJECTS = [
+/** Every summary object the DDL below creates; the open-time probe trusts this list. test/db.test.ts checks it. */
+export const SUMMARY_OBJECTS = [
     'session_summaries', 'session_summaries_fts', 'vec_session_summaries', 'session_summary_skips', 'summary_change_seq',
     'idx_session_summaries_cwd', 'idx_session_summaries_timestamp', 'idx_session_summaries_change_seq',
     'session_summaries_fts_ai', 'session_summaries_fts_ad', 'session_summaries_fts_au',

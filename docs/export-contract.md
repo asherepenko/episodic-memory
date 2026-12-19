@@ -62,6 +62,7 @@ Each correction has three non-empty strings: `action` (what the agent did), `cor
 
 - `corrections: []` means the summary has a corrections block and it is blank: the summary was checked and held no corrections.
 - `corrections: null` means there is no corrections data: the summary was written before corrections existed, or the model left the block out or unfinished, or the block had text but no line could be parsed. Treat `null` as no evidence either way.
+- A block where some lines parse and others do not keeps the parsed lines and drops the rest; the result is the list of parsed lines.
 - A stored value that is not a list of complete corrections is exported as `null`.
 
 ## Cursor and consumer flow

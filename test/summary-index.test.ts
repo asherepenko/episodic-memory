@@ -315,6 +315,7 @@ describe('summary index fixtures', () => {
       seed('a', { summary: block });
       await indexSummaries(db, {});
       const before = counter();
+      const rowA = row('a');
 
       write('a', block + ' ', Date.now() / 1000 - 500);
       seed('b', { summary: block });
@@ -323,6 +324,8 @@ describe('summary index fixtures', () => {
 
       expect(result.skipped['write-failed']).toBe(2);
       expect(counter()).toBe(before);
+      expect(row('a')).toEqual(rowA);
+      expect(row('b')).toBeUndefined();
 
       db.exec('DROP TRIGGER boom');
       await indexSummaries(db, {});

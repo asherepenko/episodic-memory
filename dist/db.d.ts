@@ -31,6 +31,8 @@ export declare function initDatabase(): Database.Database;
  * `INSERT INTO exchanges_fts(exchanges_fts) VALUES ('rebuild')`.
  */
 export declare function ensureLexicalIndex(db: Database.Database): void;
+/** Every summary object the DDL below creates; the open-time probe trusts this list. test/db.test.ts checks it. */
+export declare const SUMMARY_OBJECTS: string[];
 /**
  * One summary row per archive file, with its own BM25 and vector indexes.
  * Created empty; a separate reconciler fills it. `id` is an explicit INTEGER

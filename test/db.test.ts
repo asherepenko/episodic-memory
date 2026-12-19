@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { initDatabase, migrateSchema, insertExchange } from '../src/db.js';
+import { initDatabase, migrateSchema, insertExchange, SUMMARY_OBJECTS } from '../src/db.js';
 import { ConversationExchange } from '../src/types.js';
 import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
@@ -190,5 +190,28 @@ describe('summary corrections columns', () => {
       holder.exec('ROLLBACK');
       holder.close();
     }
+  });
+
+  it('probe list: SUMMARY_OBJECTS names every summary object the DDL creates', () => {
+    const db = initDatabase();
+    const names = (db.prepare(`SELECT name, type FROM sqlite_master
+      WHERE (name LIKE '%summar%') AND name NOT LIKE 'sqlite_autoindex%'`).all() as Array<{ name: string; type: string }>)
+      // FTS5 and vec0 shadow tables belong to their virtual table.
+      .filter(o => !(o.type === 'table' && /^(session_summaries_fts|vec_session_summaries)_/.test(o.name)))
+      .map(o => o.name).sort();
+    db.close();
+    expect(names).toEqual([...SUMMARY_OBJECTS].sort());
+  });
+
+  it('partial repair: a migrated database missing one trigger and one index gets both back', () => {
+    const first = initDatabase();
+    first.exec('DROP TRIGGER session_summaries_fts_au; DROP INDEX idx_session_summaries_timestamp');
+    first.close();
+    const db = initDatabase();
+    const present = (db.prepare(`SELECT name FROM sqlite_master
+      WHERE name IN ('session_summaries_fts_au', 'idx_session_summaries_timestamp')`).all() as Array<{ name: string }>)
+      .map(r => r.name).sort();
+    db.close();
+    expect(present).toEqual(['idx_session_summaries_timestamp', 'session_summaries_fts_au']);
   });
 });
