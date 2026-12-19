@@ -291,6 +291,27 @@ export function ensureLexicalIndex(db: Database.Database): void {
   })();
 }
 
+const SUMMARY_OBJECTS = [
+  'session_summaries', 'session_summaries_fts', 'vec_session_summaries', 'session_summary_skips', 'summary_change_seq',
+  'idx_session_summaries_cwd', 'idx_session_summaries_timestamp', 'idx_session_summaries_change_seq',
+  'session_summaries_fts_ai', 'session_summaries_fts_ad', 'session_summaries_fts_au',
+];
+
+/** Read-only probe: true when every summary table, column, index, trigger and the counter row exist. */
+function summarySchemaIsCurrent(db: Database.Database): boolean {
+  const present = new Set(
+    (db.prepare(
+      `SELECT name FROM sqlite_master WHERE name IN (${SUMMARY_OBJECTS.map(() => '?').join(',')})`,
+    ).all(...SUMMARY_OBJECTS) as Array<{ name: string }>).map(r => r.name),
+  );
+  if (!SUMMARY_OBJECTS.every(n => present.has(n))) return false;
+  const cols = new Set(
+    (db.prepare(`SELECT name FROM pragma_table_info('session_summaries')`).all() as Array<{ name: string }>).map(c => c.name),
+  );
+  if (!cols.has('corrections') || !cols.has('change_seq')) return false;
+  return db.prepare('SELECT 1 FROM summary_change_seq WHERE id = 1').get() !== undefined;
+}
+
 /**
  * One summary row per archive file, with its own BM25 and vector indexes.
  * Created empty; a separate reconciler fills it. `id` is an explicit INTEGER
@@ -298,6 +319,9 @@ export function ensureLexicalIndex(db: Database.Database): void {
  * records files that were looked at and deliberately not indexed.
  */
 export function ensureSummaryTables(db: Database.Database): void {
+  // A migrated database must open without the write lock, or read-only callers
+  // would block (and fail with SQLITE_BUSY) while a sync is writing.
+  if (summarySchemaIsCurrent(db)) return;
   db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS session_summaries (
@@ -321,6 +345,7 @@ export function ensureSummaryTables(db: Database.Database): void {
       );
       INSERT OR IGNORE INTO summary_change_seq (id, value) VALUES (1, 0);
       CREATE INDEX IF NOT EXISTS idx_session_summaries_cwd ON session_summaries(cwd);
+      CREATE INDEX IF NOT EXISTS idx_session_summaries_timestamp ON session_summaries(timestamp);
       CREATE VIRTUAL TABLE IF NOT EXISTS session_summaries_fts USING fts5(
         decisions, changes, body,
         content='session_summaries', content_rowid='id',

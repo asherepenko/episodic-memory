@@ -155,4 +155,40 @@ describe('summary corrections columns', () => {
     expect(db.prepare('SELECT id, value FROM summary_change_seq').all()).toEqual([{ id: 1, value: 0 }]);
     db.close();
   });
+
+  it('corrections: fresh database has the timestamp index', () => {
+    const db = initDatabase();
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_session_summaries_timestamp'").get()).toBeTruthy();
+    db.close();
+  });
+
+  it('corrections: old-shape table gains the timestamp index', () => {
+    const old = new Database(dbPath);
+    old.exec(`CREATE TABLE session_summaries (
+      id INTEGER PRIMARY KEY, archive_path TEXT UNIQUE, exchange_id TEXT, session_id TEXT, project TEXT,
+      cwd TEXT, timestamp TEXT, decisions TEXT, changes TEXT, body TEXT, summary_mtime_ms INTEGER)`);
+    old.close();
+    const db = initDatabase();
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_session_summaries_timestamp'").get()).toBeTruthy();
+    db.close();
+  });
+
+  it('open lock: a fully migrated database opens while another connection holds the write lock', () => {
+    initDatabase().close();
+    const holder = new Database(dbPath);
+    holder.pragma('busy_timeout = 50');
+    holder.exec('BEGIN IMMEDIATE');
+    const saved = process.env.EPISODIC_MEMORY_BUSY_TIMEOUT_MS;
+    process.env.EPISODIC_MEMORY_BUSY_TIMEOUT_MS = '200';
+    try {
+      const db = initDatabase();
+      expect(db.prepare('SELECT value FROM summary_change_seq WHERE id = 1').get()).toEqual({ value: 0 });
+      db.close();
+    } finally {
+      if (saved === undefined) delete process.env.EPISODIC_MEMORY_BUSY_TIMEOUT_MS;
+      else process.env.EPISODIC_MEMORY_BUSY_TIMEOUT_MS = saved;
+      holder.exec('ROLLBACK');
+      holder.close();
+    }
+  });
 });
