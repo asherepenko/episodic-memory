@@ -27,6 +27,66 @@ vi.mock('../src/embeddings.js', async importOriginal => ({
   },
 }));
 
+describe('parseSummary corrections', () => {
+  it('parses corrections as action :: correction :: fix lines', () => {
+    const text = '<decisions>- Picked A over B because C</decisions>\n<corrections>\n- ran npm test on all :: Andrew: only affected tests :: ran agentctl affected-tests\nbroken line\n</corrections>';
+    expect(parseSummary(text).corrections).toEqual([
+      { action: 'ran npm test on all', correction: 'Andrew: only affected tests', fix: 'ran agentctl affected-tests' },
+    ]);
+    expect(parseSummary('<decisions>x</decisions>').corrections).toBeNull();
+    expect(parseSummary('<corrections></corrections>').corrections).toEqual([]);
+  });
+
+  it('strips * bullets, joins extra parts into fix, drops lines with empty parts', () => {
+    const s = parseSummary('<Corrections>\n* a :: b :: c :: d\na :: :: c\n:: b :: c\na :: b\n  - x :: y :: z  \n</CORRECTIONS>');
+    expect(s.corrections).toEqual([
+      { action: 'a', correction: 'b', fix: 'c :: d' },
+      { action: 'x', correction: 'y', fix: 'z' },
+    ]);
+  });
+
+  it('gives [] for a closed block whose lines are all malformed', () => {
+    expect(parseSummary('<corrections>\nnope\na :: :: c\n</corrections>').corrections).toEqual([]);
+  });
+
+  it('keeps correction text out of body and never changes kind', () => {
+    const s = parseSummary('Fixed the login bug.\n<corrections>\n- a1 :: c1 :: f1\n</corrections>');
+    expect(s.kind).toBe('prose');
+    expect(s.body).toBe('Fixed the login bug.');
+    expect(s.corrections).toEqual([{ action: 'a1', correction: 'c1', fix: 'f1' }]);
+    const t = parseSummary('<changes>did x</changes>\n<corrections>- a :: b :: c</corrections>\n<decisions>- d</decisions>');
+    expect(t.kind).toBe('structured');
+    expect(t.body).toBe('did x - d');
+    expect(t.decisions).toEqual(['d']);
+  });
+
+  it('concatenates several closed blocks in order', () => {
+    const s = parseSummary('<corrections>a :: b :: c</corrections> mid <corrections>d :: e :: f</corrections>');
+    expect(s.corrections?.map(c => c.action)).toEqual(['a', 'd']);
+    expect(s.body).toBe('mid');
+  });
+
+  it('treats an unclosed block as null and keeps the following sections', () => {
+    const s = parseSummary('<corrections>\n- a :: b :: c\n<decisions>- keep me</decisions>');
+    expect(s.corrections).toBeNull();
+    expect(s.decisions).toEqual(['keep me']);
+    expect(s.body).toBe('- keep me');
+  });
+
+  it('does not pair an unclosed opener with a later block closer', () => {
+    const s = parseSummary('<corrections>\n- lost :: b :: c\n<decisions>x</decisions>\n<corrections>\n- a :: b :: c\n</corrections>');
+    expect(s.decisions).toEqual(['x']);
+    expect(s.corrections).toBeNull();
+    expect(s.body).toBe('x');
+  });
+
+  it('strips a stray closer like any other tag', () => {
+    const s = parseSummary('hello </corrections> world');
+    expect(s.corrections).toBeNull();
+    expect(s.body).toBe('hello world');
+  });
+});
+
 describe('parseSummary', () => {
   it('splits a structured summary into decision lines', () => {
     const s = parseSummary(

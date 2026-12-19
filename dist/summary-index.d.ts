@@ -1,12 +1,19 @@
 import type Database from 'better-sqlite3';
 export type SummaryKind = 'structured' | 'prose' | 'pointer' | 'trivial';
+export interface Correction {
+    action: string;
+    correction: string;
+    fix: string;
+}
 export interface ParsedSummary {
     kind: SummaryKind;
     decisions: string[];
     changes: string;
     body: string;
+    /** null: no corrections data (no block, or a block left unclosed); []: checked, none. */
+    corrections: Correction[] | null;
 }
-export declare function parseSummary(text: string): ParsedSummary;
+export declare function parseSummary(raw: string): ParsedSummary;
 export interface IndexSummariesResult {
     indexed: number;
     skipped: Record<string, number>;

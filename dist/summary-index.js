@@ -1,6 +1,10 @@
 import fs from 'fs';
 import { generatePassageEmbedding } from './embeddings.js';
 const ANY_TAG = /<\/?[A-Za-z][^<>]*>/g;
+const BULLET = /^[-*] /;
+const CORRECTIONS_OPEN = /<corrections\s*>/gi;
+const SECTION_OPEN = /<(?:corrections|changes|decisions|blockers)\s*>/i;
+const CORRECTIONS_CLOSE = /<\/corrections\s*>/i;
 // A section ends at its close tag or at the next tag of any kind, so a
 // summary truncated mid-output still yields the sections that were written.
 function sectionText(text, tag) {
@@ -14,10 +18,53 @@ function sectionText(text, tag) {
 function collapse(s) {
     return s.replace(/\s+/g, ' ').trim();
 }
-export function parseSummary(text) {
+function parseCorrectionLine(line) {
+    const parts = line.trim().replace(BULLET, '').split(' :: ').map(p => p.trim());
+    if (parts.length < 3)
+        return null;
+    const [action, correction, ...rest] = parts;
+    const fix = rest.join(' :: ').trim();
+    return action && correction && fix ? { action, correction, fix } : null;
+}
+// Scans left to right. A block is closed only by a closer that comes before
+// the next section opener, so an unclosed block never swallows a later
+// section. Every block, closed or not, is cut out of the returned text.
+function extractCorrections(text) {
+    let rest = '';
+    let pos = 0;
+    let found = false;
+    let unclosed = false;
+    const items = [];
+    const opener = new RegExp(CORRECTIONS_OPEN.source, 'gi');
+    for (let open = opener.exec(text); open; open = opener.exec(text)) {
+        found = true;
+        rest += text.slice(pos, open.index);
+        const start = open.index + open[0].length;
+        const after = text.slice(start);
+        const next = after.search(SECTION_OPEN);
+        const close = CORRECTIONS_CLOSE.exec(after);
+        if (close && (next === -1 || close.index < next)) {
+            for (const line of after.slice(0, close.index).split('\n')) {
+                const item = parseCorrectionLine(line);
+                if (item)
+                    items.push(item);
+            }
+            pos = start + close.index + close[0].length;
+        }
+        else {
+            unclosed = true;
+            pos = next === -1 ? text.length : start + next;
+        }
+        opener.lastIndex = pos;
+    }
+    rest += text.slice(pos);
+    return { rest, corrections: !found || unclosed ? null : items };
+}
+export function parseSummary(raw) {
+    const { rest: text, corrections } = extractCorrections(raw);
     const decisions = sectionText(text, 'decisions')
         .split('\n')
-        .map(line => line.trim().replace(/^[-*] /, '').trim())
+        .map(line => line.trim().replace(BULLET, '').trim())
         .filter(line => line.length > 0);
     const changes = sectionText(text, 'changes').trim();
     const body = collapse(text.replace(ANY_TAG, ' '));
@@ -29,7 +76,7 @@ export function parseSummary(text) {
         kind = 'pointer';
     else if (trimmed.startsWith('Trivial conversation'))
         kind = 'trivial';
-    return { kind, decisions, changes, body };
+    return { kind, decisions, changes, body, corrections };
 }
 const META_FIELDS = ['exchange_id', 'session_id', 'project', 'cwd', 'timestamp'];
 export function summaryPathFor(archivePath) {
