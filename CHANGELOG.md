@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0] - 2026-12-19
+
+### Added
+- **Summaries now record when you corrected the agent.** New session summaries carry a corrections block: what the agent did, what you said, and how it was fixed. Claude and Codex summaries both write it. Older summaries are unchanged and read as "no corrections data".
+- **Export summaries as JSON.** `episodic-memory summaries --since <time> --json` prints each session's decisions and corrections in a fixed, versioned shape (version 1, see `docs/export-contract.md`). Add `--repo PATH` to keep one repo and its worktrees, and `--after-seq N` to get only what changed since your last run.
+
+### Fixed
+- **Opening the database no longer waits on a running sync.** An up-to-date database now opens without taking the write lock.
+
 ## [1.14.1] - 2026-12-18
 
 ### Fixed
