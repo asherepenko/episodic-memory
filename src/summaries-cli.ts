@@ -1,11 +1,6 @@
 import { parseArgs } from 'node:util';
-import { initDatabase } from './db.js';
-import { normalizeRepo, repoCwdClause } from './search.js';
-import type { Correction } from './summary-index.js';
-
-// Export contract v1: docs/export-contract.md. Additive fields keep version 1;
-// any rename, removal or type change bumps it.
-const CONTRACT_VERSION = 1;
+import { normalizeRepo } from './search.js';
+import { exportSummaries, type Query } from './summaries-export.js';
 
 const USAGE = 'Usage: episodic-memory summaries (--since <RFC3339> | --after-seq <N>) [--repo <abs-path>] --json';
 
@@ -26,12 +21,6 @@ The format is documented in docs/export-contract.md.
 const SINCE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 class UsageError extends Error {}
-
-interface Query {
-  since?: string;
-  afterSeq?: number;
-  repo?: string;
-}
 
 /** The literal date, before any offset, must exist on the calendar. */
 function realDate(y: number, m: number, d: number): boolean {
@@ -95,79 +84,6 @@ function parseQuery(argv: string[]): Query | 'help' {
     q.repo = repo;
   }
   return q;
-}
-
-interface Row {
-  archive_path: string;
-  session_id: string | null;
-  cwd: string | null;
-  timestamp: string | null;
-  change_seq: number | null;
-  decisions: string | null;
-  corrections: string | null;
-}
-
-function isCorrection(x: unknown): x is Correction {
-  if (typeof x !== 'object' || x === null) return false;
-  const c = x as Record<string, unknown>;
-  return ['action', 'correction', 'fix'].every(k => typeof c[k] === 'string' && (c[k] as string).trim() !== '');
-}
-
-function corrections(stored: string | null): Correction[] | null {
-  if (stored === null) return null;
-  try {
-    const value: unknown = JSON.parse(stored);
-    if (!Array.isArray(value) || !value.every(isCorrection)) return null;
-    return value.map(c => ({ action: c.action, correction: c.correction, fix: c.fix }));
-  } catch {
-    return null;
-  }
-}
-
-function exportSummaries(q: Query): string {
-  const db = initDatabase();
-  try {
-    const where: string[] = [];
-    const params: unknown[] = [];
-    let order: string;
-    if (q.afterSeq !== undefined) {
-      where.push('s.change_seq > ?');
-      params.push(q.afterSeq);
-      order = 's.change_seq ASC';
-    } else {
-      where.push('s.timestamp >= ?');
-      params.push(q.since);
-      order = 's.timestamp ASC, s.archive_path ASC';
-    }
-    if (q.repo) {
-      const clause = repoCwdClause('s', q.repo);
-      where.push(clause.sql);
-      params.push(...clause.params);
-    }
-    const select = db.prepare(`SELECT s.archive_path, s.session_id, s.cwd, s.timestamp, s.change_seq, s.decisions, s.corrections
-      FROM session_summaries s WHERE ${where.join(' AND ')} ORDER BY ${order}`);
-    const counter = db.prepare('SELECT value FROM summary_change_seq WHERE id = 1');
-    // One read transaction: rows and max_seq come from the same WAL snapshot.
-    const { rows, maxSeq } = db.transaction(() => ({
-      rows: select.all(...params) as Row[],
-      maxSeq: ((counter.get() as { value: number } | undefined)?.value) ?? 0,
-    }))();
-    return JSON.stringify({
-      version: CONTRACT_VERSION,
-      max_seq: maxSeq,
-      sessions: rows.map(r => ({
-        session_id: r.session_id,
-        path: r.archive_path,
-        cwd: r.cwd,
-        ended_at: r.timestamp,
-        seq: r.change_seq,
-        decisions: (r.decisions ?? '').split('\n').map(d => d.trim()).filter(d => d.length > 0),
-        corrections: corrections(r.corrections),
-      })),
-    });
-  } finally {
-    db.close();
-  }
 }
 
 function main(): void {

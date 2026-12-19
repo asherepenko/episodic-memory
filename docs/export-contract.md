@@ -60,8 +60,8 @@ Each correction has three non-empty strings: `action` (what the agent did), `cor
 
 ## Semantics
 
-- `corrections: []` means the summary was checked and held no corrections.
-- `corrections: null` means there is no corrections data: the summary was written before corrections existed, or the model left the block out or unfinished. Treat `null` as no evidence either way.
+- `corrections: []` means the summary has a corrections block and it is blank: the summary was checked and held no corrections.
+- `corrections: null` means there is no corrections data: the summary was written before corrections existed, or the model left the block out or unfinished, or the block had text but no line could be parsed. Treat `null` as no evidence either way.
 - A stored value that is not a list of complete corrections is exported as `null`.
 
 ## Cursor and consumer flow
@@ -71,7 +71,9 @@ Each correction has three non-empty strings: `action` (what the agent did), `cor
 
 The counter is stored in the database. It goes up in commit order on every summary write, and on every change to a row's session id, cwd or end time. It never goes down, even when rows are deleted, so `--after-seq` never skips a row.
 
-A row is exported again when it changes (a regenerated summary, or a new cwd). Deduplicate by `path` and keep the row with the highest `seq`. Deleted rows are not reported.
+A row is exported again when it changes (a regenerated summary, or a new cwd). Deduplicate by `path` and keep the row with the highest `seq`.
+
+`--after-seq` is upsert-only. Deletions, and rows that became pointer or trivial summaries and left the index, are never reported. A consumer that must drop vanished rows re-runs `--since` periodically (for example weekly) and reconciles by `path`: any path it holds that the full run no longer returns is gone.
 
 Rows written before the counter existed have `seq: null`. Only `--since` returns them.
 

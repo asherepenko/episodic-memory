@@ -45,8 +45,13 @@ describe('parseSummary corrections', () => {
     ]);
   });
 
-  it('gives [] for a closed block whose lines are all malformed', () => {
-    expect(parseSummary('<corrections>\nnope\na :: :: c\n</corrections>').corrections).toEqual([]);
+  it('gives null for a closed block whose lines are all malformed', () => {
+    expect(parseSummary('<corrections>\nnope\na :: :: c\n</corrections>').corrections).toBeNull();
+    expect(parseSummary('<corrections>a::b::c</corrections>').corrections).toBeNull();
+  });
+
+  it('gives [] for a whitespace-only block', () => {
+    expect(parseSummary('<corrections>\n  \n\t\n</corrections>').corrections).toEqual([]);
   });
 
   it('keeps correction text out of body and never changes kind', () => {
@@ -303,6 +308,25 @@ describe('summary index fixtures', () => {
       await indexSummaries(db, {});
       expect(row('a')!.cwd).toBe('/repo/other');
       expect(seqOf('a')).toBeGreaterThan(before);
+    });
+
+    it('corrections: a failed row write rolls the counter bump back with it', async () => {
+      const counter = () => (db.prepare('SELECT value FROM summary_change_seq').get() as { value: number }).value;
+      seed('a', { summary: block });
+      await indexSummaries(db, {});
+      const before = counter();
+
+      write('a', block + ' ', Date.now() / 1000 - 500);
+      seed('b', { summary: block });
+      db.exec(`CREATE TRIGGER boom BEFORE INSERT ON session_summaries BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+      const result = await indexSummaries(db, {});
+
+      expect(result.skipped['write-failed']).toBe(2);
+      expect(counter()).toBe(before);
+
+      db.exec('DROP TRIGGER boom');
+      await indexSummaries(db, {});
+      expect(counter()).toBe(before + 2);
     });
   });
 

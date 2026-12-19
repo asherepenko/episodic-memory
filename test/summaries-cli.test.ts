@@ -3,9 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { initDatabase } from '../src/db.js';
 import { EMBEDDING_VERSION } from '../src/embeddings.js';
+import { readSummaries } from '../src/summaries-export.js';
 import { indexSummaries, parseSummary } from '../src/summary-index.js';
 import { buildMediumPrompt, extractSummary } from '../src/summarizer.js';
 import { examplesFrom } from './prompt-examples.js';
@@ -181,5 +182,29 @@ describe('summaries CLI', () => {
     const second = json('--after-seq', String(first.max_seq), '--json');
     expect(second.sessions.map((s: any) => s.path)).toEqual([jsonl]);
     expect(second.sessions[0].seq).toBeGreaterThan(first.sessions[0].seq);
+  });
+
+  it('reads rows and max_seq from one snapshot, so a concurrent write cannot skip a row', () => {
+    row('a', { seq: 5 });
+    setCounter(5);
+    const dbPath = process.env.TEST_DB_PATH!;
+    const out = JSON.parse(readSummaries(db, { since: '2026-01-01T00:00:00.000Z' }, {
+      afterRows: () => {
+        const other = new Database(dbPath);
+        try {
+          other.transaction(() => {
+            other.prepare(`INSERT INTO session_summaries
+              (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms, change_seq)
+              VALUES (?, 'ex-new', 'sess-new', 'proj', '/r', '2026-06-02T00:00:00.000Z', 'd', '', '', 0, 6)`).run(archive('new'));
+            other.prepare('UPDATE summary_change_seq SET value = 6 WHERE id = 1').run();
+          })();
+        } finally {
+          other.close();
+        }
+      },
+    }));
+    expect(out.max_seq).toBe(5);
+    expect(out.sessions.map((s: any) => s.path)).toEqual([archive('a')]);
+    expect(JSON.parse(readSummaries(db, { afterSeq: 5 })).sessions.map((s: any) => s.path)).toEqual([archive('new')]);
   });
 });

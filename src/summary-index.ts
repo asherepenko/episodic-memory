@@ -55,6 +55,7 @@ function extractCorrections(text: string): { rest: string; corrections: Correcti
   let pos = 0;
   let found = false;
   let unclosed = false;
+  let nonBlank = false;
   const items: Correction[] = [];
   const opener = new RegExp(CORRECTIONS_OPEN.source, 'gi');
   for (let open = opener.exec(text); open; open = opener.exec(text)) {
@@ -66,6 +67,7 @@ function extractCorrections(text: string): { rest: string; corrections: Correcti
     const close = CORRECTIONS_CLOSE.exec(after);
     if (close && (next === -1 || close.index < next)) {
       for (const line of after.slice(0, close.index).split('\n')) {
+        if (line.trim() !== '') nonBlank = true;
         const item = parseCorrectionLine(line);
         if (item) items.push(item);
       }
@@ -77,7 +79,9 @@ function extractCorrections(text: string): { rest: string; corrections: Correcti
     opener.lastIndex = pos;
   }
   rest += text.slice(pos);
-  return { rest, corrections: !found || unclosed ? null : items };
+  // Text the model wrote but we could not parse is unknown, not "none".
+  const unparsed = nonBlank && items.length === 0;
+  return { rest, corrections: !found || unclosed || unparsed ? null : items };
 }
 
 export function parseSummary(raw: string): ParsedSummary {
