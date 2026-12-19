@@ -41,6 +41,8 @@ COMMANDS:
   status      At-a-glance health check (engine, index, sync, summaries)
   doctor      Diagnose agent integration issues
   backfill    Distill conversations archived before distilling existed
+  summaries   Export session summaries as versioned JSON for other tools
+              (see docs/export-contract.md; not the same as 'index --summaries')
 
 Run 'episodic-memory <command> --help' for command-specific help.
 
@@ -73,6 +75,9 @@ async function main() {
                 break;
             case 'stats':
                 await runScript(join(distDir, 'stats-cli.js'), args);
+                break;
+            case 'summaries':
+                await runScript(join(distDir, 'summaries-cli.js'), args);
                 break;
             case 'status':
                 await runScript(join(distDir, 'status-cli.js'), args);
