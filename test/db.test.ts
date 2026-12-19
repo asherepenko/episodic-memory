@@ -114,3 +114,45 @@ describe('insertExchange with last_indexed', () => {
     db.close();
   });
 });
+
+describe('summary corrections columns', () => {
+  const testDir = path.join(os.tmpdir(), 'db-corrections-test-' + Date.now());
+  const dbPath = path.join(testDir, 'test.db');
+  const cols = (db: Database.Database) =>
+    (db.prepare(`SELECT name FROM pragma_table_info('session_summaries')`).all() as Array<{ name: string }>).map(c => c.name);
+
+  beforeEach(() => {
+    fs.mkdirSync(testDir, { recursive: true });
+    process.env.TEST_DB_PATH = dbPath;
+  });
+  afterEach(() => {
+    delete process.env.TEST_DB_PATH;
+    fs.rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it('corrections: fresh database has the columns, the index and one counter row', () => {
+    const db = initDatabase();
+    expect(cols(db)).toEqual(expect.arrayContaining(['corrections', 'change_seq']));
+    const idx = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_session_summaries_change_seq'").get();
+    expect(idx).toBeTruthy();
+    expect(db.prepare('SELECT id, value FROM summary_change_seq').all()).toEqual([{ id: 1, value: 0 }]);
+    const fts = (db.prepare(`SELECT name FROM pragma_table_info('session_summaries_fts')`).all() as Array<{ name: string }>).map(c => c.name);
+    expect(fts).toEqual(['decisions', 'changes', 'body']);
+    db.close();
+  });
+
+  it('corrections: old-shape table gains both columns once and survives a second init', () => {
+    const old = new Database(dbPath);
+    old.exec(`CREATE TABLE session_summaries (
+      id INTEGER PRIMARY KEY, archive_path TEXT UNIQUE, exchange_id TEXT, session_id TEXT, project TEXT,
+      cwd TEXT, timestamp TEXT, decisions TEXT, changes TEXT, body TEXT, summary_mtime_ms INTEGER)`);
+    old.close();
+    initDatabase().close();
+    const db = initDatabase();
+    const names = cols(db);
+    expect(names.filter(n => n === 'corrections')).toHaveLength(1);
+    expect(names.filter(n => n === 'change_seq')).toHaveLength(1);
+    expect(db.prepare('SELECT id, value FROM summary_change_seq').all()).toEqual([{ id: 1, value: 0 }]);
+    db.close();
+  });
+});

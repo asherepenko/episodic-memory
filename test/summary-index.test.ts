@@ -260,6 +260,52 @@ describe('summary index fixtures', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  describe('summary corrections storage', () => {
+    const seqOf = (name: string) => row(name)!.change_seq as number;
+    const block = '<decisions>- d</decisions><corrections>\n- a :: b :: c\n</corrections>';
+
+    it('corrections: stores JSON and a rising change_seq; skips and deletes do not bump', async () => {
+      seed('a', { summary: block });
+      seed('b', { summary: '<decisions>- plain</decisions>' });
+      await indexSummaries(db, {});
+      expect(JSON.parse(row('a')!.corrections)).toEqual([{ action: 'a', correction: 'b', fix: 'c' }]);
+      expect(row('b')!.corrections).toBeNull();
+      expect(seqOf('a')).toBeGreaterThan(0);
+      expect(seqOf('a')).not.toBe(seqOf('b'));
+      const top = Math.max(seqOf('a'), seqOf('b'));
+      const counter = () => (db.prepare('SELECT value FROM summary_change_seq').get() as { value: number }).value;
+      expect(counter()).toBe(top);
+
+      seed('s', { summary: '' });
+      write('s', '');
+      await indexSummaries(db, {});
+      expect(counter()).toBe(top);
+
+      write('a', block + ' ', Date.now() / 1000 - 500);
+      await indexSummaries(db, {});
+      expect(seqOf('a')).toBeGreaterThan(top);
+      const top2 = seqOf('a');
+
+      fs.rmSync(summaryFile('a'));
+      await indexSummaries(db, {});
+      expect(row('a')).toBeUndefined();
+      expect(counter()).toBe(top2);
+      seed('c', { summary: block });
+      await indexSummaries(db, {});
+      expect(seqOf('c')).toBeGreaterThan(top2);
+    });
+
+    it('corrections: a meta-only change raises change_seq', async () => {
+      seed('a', { summary: block });
+      await indexSummaries(db, {});
+      const before = seqOf('a');
+      db.prepare('UPDATE exchanges SET cwd = ? WHERE archive_path = ?').run('/repo/other', archive('a'));
+      await indexSummaries(db, {});
+      expect(row('a')!.cwd).toBe('/repo/other');
+      expect(seqOf('a')).toBeGreaterThan(before);
+    });
+  });
+
   describe('summary reconcile', () => {
     it('reconcile: writes one row with the first main exchange metadata, one FTS row and one vec row', async () => {
       seed('a', {

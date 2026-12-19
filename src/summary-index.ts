@@ -249,11 +249,14 @@ function prepareWrites(db: Database.Database) {
   const delMarker = db.prepare('DELETE FROM session_summary_skips WHERE archive_path = ?');
   const insMarker = db.prepare('INSERT INTO session_summary_skips (archive_path, summary_mtime_ms, reason) VALUES (?, ?, ?)');
   const insRow = db.prepare(`INSERT INTO session_summaries
-    (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    (archive_path, exchange_id, session_id, project, cwd, timestamp, decisions, changes, body, summary_mtime_ms,
+     corrections, change_seq)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const bump = db.prepare('UPDATE summary_change_seq SET value = value + 1 WHERE id = 1 RETURNING value');
+  const nextSeq = (): number => (bump.get() as { value: number }).value;
   const insVec = db.prepare('INSERT INTO vec_session_summaries (id, embedding) VALUES (?, ?)');
   const updMeta = db.prepare(`UPDATE session_summaries
-    SET exchange_id = ?, session_id = ?, project = ?, cwd = ?, timestamp = ? WHERE archive_path = ?`);
+    SET exchange_id = ?, session_id = ?, project = ?, cwd = ?, timestamp = ?, change_seq = ? WHERE archive_path = ?`);
 
   const clear = (p: string) => {
     delRow.run(p);
@@ -264,7 +267,7 @@ function prepareWrites(db: Database.Database) {
   return (action: Action, vec: number[] | null): void => {
     if (action.kind === 'meta') {
       const m = action.meta;
-      updMeta.run(m.exchange_id, m.session_id, m.project, m.cwd, m.timestamp, action.path);
+      updMeta.run(m.exchange_id, m.session_id, m.project, m.cwd, m.timestamp, nextSeq(), action.path);
       return;
     }
     clear(action.path);
@@ -273,7 +276,8 @@ function prepareWrites(db: Database.Database) {
     } else if (action.kind === 'index') {
       const { meta, parsed } = action;
       insRow.run(action.path, meta.exchange_id, meta.session_id, meta.project, meta.cwd, meta.timestamp,
-        parsed.decisions.join('\n'), parsed.changes, parsed.body, action.mtime);
+        parsed.decisions.join('\n'), parsed.changes, parsed.body, action.mtime,
+        parsed.corrections === null ? null : JSON.stringify(parsed.corrections), nextSeq());
       if (vec) insVec.run(action.path, Buffer.from(new Float32Array(vec).buffer));
     }
   };
