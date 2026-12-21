@@ -22,7 +22,6 @@ OPTIONS:
   --repo PATH           Only this repo and its worktrees (absolute path)
   --limit N             Max results (default: 10)
   --min-score N         Drop semantic matches below cosine similarity N (0-1)
-  --rerank              Rerank results with a cross-encoder for higher precision
   --all-exchanges       Show every matching exchange, not one per conversation
   --help, -h            Show this help
   --                    End of options; every later word is a query term
@@ -59,7 +58,7 @@ if (parsed.error) {
   console.error(`episodic-memory search: ${parsed.error}`);
   process.exit(2);
 }
-const { mode, after, before, project, sessionId, gitBranch, repo, limit, minScore, rerank, allExchanges, queries } = parsed;
+const { mode, after, before, project, sessionId, gitBranch, repo, limit, minScore, allExchanges, queries } = parsed;
 
 if (queries.length === 0) {
   console.error('Usage: episodic-memory search [OPTIONS] <query> [query2] [query3]...');
@@ -88,7 +87,7 @@ function failSearch(error: unknown): never {
 
 // Multi-concept search if multiple queries provided
 if (queries.length > 1) {
-  const options = { limit, after, before, project, session_id: sessionId, git_branch: gitBranch, repo, minScore, rerank };
+  const options = { limit, after, before, project, session_id: sessionId, git_branch: gitBranch, repo, minScore };
 
   const run = useUi
     ? ui.task('searching...', () => searchMultipleConcepts(queries, options)).then(async results => {
@@ -116,7 +115,6 @@ if (queries.length > 1) {
     git_branch: gitBranch,
     repo,
     minScore,
-    rerank,
     collapse: !allExchanges,
   };
 

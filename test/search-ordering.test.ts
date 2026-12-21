@@ -69,12 +69,12 @@ describe('search result ordering matches displayed score', () => {
   it('orders hybrid results by fused rank, so an exact identifier hit leads', async () => {
     // Semantically the tomato exchange is far from the query; lexically it is
     // the only match. Found by both channels, it must outrank vector-only hits.
-    const results = await searchConversations('deadbeef1234', { mode: 'both', limit: 9, rerank: false });
+    const results = await searchConversations('deadbeef1234', { mode: 'both', limit: 9 });
     expect(results[0].exchange.userMessage).toContain('deadbeef1234');
   });
 
   it('does not report a text-only hit as a perfect match', async () => {
-    const results = await searchConversations('deadbeef1234', { mode: 'both', limit: 6, rerank: false });
+    const results = await searchConversations('deadbeef1234', { mode: 'both', limit: 6 });
     for (const r of results) {
       expect(r.similarity!).toBeGreaterThanOrEqual(0);
       expect(r.similarity!).toBeLessThanOrEqual(1);

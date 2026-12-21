@@ -47,7 +47,7 @@ export function createTestDb(): { db: Database.Database; cleanup: () => void } {
  * Resolve a per-test timeout (ms), letting CI / first-install runs extend it.
  *
  * Model-backed tests download an encoder on first use, which can blow past a
- * fixed timeout on a cold cache (e.g. the cross-encoder reranker on a fresh
+ * fixed timeout on a cold cache (e.g. on a fresh
  * clone). Set EPISODIC_MEMORY_TEST_TIMEOUT_MS to raise the ceiling without
  * touching test code. We take the larger of the env value and the per-test
  * fallback so the override can only lengthen a timeout, never shorten one

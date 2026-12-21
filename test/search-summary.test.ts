@@ -1,10 +1,4 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-
-const rerankMock = vi.fn();
-vi.mock('../src/reranker.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/reranker.js')>();
-  return { ...actual, rerankScores: (...args: unknown[]) => rerankMock(...args) };
-});
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -343,14 +337,6 @@ describe('summary search', () => {
       expect(path.basename(plain[0].exchange.archivePath, '.jsonl')).toBe('old');
       const decayed = await searchConversations('keystore rotation', { mode: 'text', limit: 5, now });
       expect(path.basename(decayed[0].exchange.archivePath, '.jsonl')).toBe('new');
-    }, 60_000);
-
-    it('recency: the reranker order wins over recency', async () => {
-      await seedAges();
-      rerankMock.mockImplementation(async (_q: string, passages: string[]) => passages.map(p => (p.includes('elder') ? 5 : -5)));
-      const reranked = await searchConversations('keystore rotation', { mode: 'text', limit: 5, now, rerank: true });
-      expect(path.basename(reranked[0].exchange.archivePath, '.jsonl')).toBe('old');
-      rerankMock.mockReset();
     }, 60_000);
   });
 });

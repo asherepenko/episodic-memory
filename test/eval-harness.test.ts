@@ -57,12 +57,12 @@ describe('retrieval eval harness on the committed fixture', () => {
     expect(summaryOnly.length).toBeGreaterThanOrEqual(2);
     expect(summaryOnly.some(q => q.repo)).toBe(true);
 
-    const outside = await evaluate([{ qid: 'scoped', kind: 'summary', query: 'is the cache warm', gold_session: 'fx-acme-other', repo: '/p' }], { rerank: false });
+    const outside = await evaluate([{ qid: 'scoped', kind: 'summary', query: 'is the cache warm', gold_session: 'fx-acme-other', repo: '/p' }], {});
     expect(outside[0].rank).toBeNull();
-    const unscoped = await evaluate([{ qid: 'open', kind: 'summary', query: 'is the cache warm', gold_session: 'fx-acme-other' }], { rerank: false });
+    const unscoped = await evaluate([{ qid: 'open', kind: 'summary', query: 'is the cache warm', gold_session: 'fx-acme-other' }], {});
     expect(unscoped[0].rank).toBe(1);
 
-    const before = await evaluate(summaryOnly, { rerank: false });
+    const before = await evaluate(summaryOnly, {});
     for (const row of before) expect(row.rank).not.toBe(1);
 
     const db = initDatabase();
@@ -73,7 +73,7 @@ describe('retrieval eval harness on the committed fixture', () => {
     await indexSummaries(db, {});
     db.close();
 
-    const rows = await evaluate(questions, { rerank: false });
+    const rows = await evaluate(questions, {});
     expect(rows).toHaveLength(questions.length);
     expect(summarize(rows.map(r => r.rank)).r5).toBe(1);
     for (const q of summaryOnly) expect(rows.find(r => r.qid === q.qid)!.rank).toBe(1);

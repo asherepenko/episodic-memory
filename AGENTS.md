@@ -20,7 +20,7 @@ npm run test:watch
 src/
   types.ts paths.ts constants.ts          # types, all path resolution, schema versions
   parser.ts indexer.ts                    # JSONL → exchanges → SQLite
-  search.ts reranker.ts embeddings.ts     # vector / BM25 / concept search, opt-in cross-encoder rerank
+  search.ts embeddings.ts                 # vector / BM25 / concept search, fused
   summary-index.ts summary-search.ts      # session summaries: parse + reconcile into tables; summary FTS + exact vector lists
   snippet.ts recency.ts search-args.ts    # query tokens and snippets; recency factor; `search` CLI argument parser
   embedding-migration.ts                  # EMBEDDING_VERSION + re-embedding
@@ -67,7 +67,7 @@ test/                                     # real SQLite, no mocks
 - `indexed_files(archive_path, mtime_ms, exchange_count)` is the completeness ledger: sync indexes any archived file with no row or a newer mtime, so a crashed sync heals on the next run. Seeded from `exchanges` on first creation. `stats` shows the pending count as "Waiting to index".
 
 **Embeddings and API**
-- Local `@huggingface/transformers`. Default encoder `multilingual-e5-small` (384-dim); `EPISODIC_MEMORY_EMBED_MODEL=bge-small-en` opts into the English-only model. If the backend fails to load, search warns once and falls back to BM25 for the process. Reranking is opt-in (`EPISODIC_MEMORY_RERANK=1`, `--rerank`, or the MCP `rerank` param); if the reranker fails to load, fused ranking stays.
+- Local `@huggingface/transformers`. Default encoder `multilingual-e5-small` (384-dim); `EPISODIC_MEMORY_EMBED_MODEL=bge-small-en` opts into the English-only model. If the backend fails to load, search warns once and falls back to BM25 for the process. Cross-encoder rerank was removed in 1.16.0: on 15 real queries it ranked no better than fused search and ran 5× slower warm, minutes cold.
 - Claude summaries go to the Anthropic API (`EPISODIC_MEMORY_API_BASE_URL`, `_API_MODEL`, `_API_MODEL_FALLBACK`, `_API_TIMEOUT_MS`, `_API_TOKEN`, `ANTHROPIC_API_KEY`); Codex summaries go through `codex app-server` (`EPISODIC_MEMORY_CODEX_BIN`, `_CODEX_MODEL`, `_CODEX_SUMMARY_TIMEOUT_MS`). Near-duplicate summaries are collapsed (`src/dedup.ts`).
 
 ## Distribution
@@ -106,7 +106,6 @@ test/                                     # real SQLite, no mocks
 | `EPISODIC_MEMORY_EMBED_MODEL` | Encoder key: `multilingual-e5-small` (default) or `bge-small-en`. Changing it means a new `EMBEDDING_VERSION` |
 | `EPISODIC_MEMORY_MIGRATION_BATCH` | Rows per re-embedding batch (default 500) |
 | `EPISODIC_MEMORY_RECENCY_WEIGHT` | Most a fused score can lose to age, 0–0.5 (default 0.05, `0` = off); half-life 90 days |
-| `EPISODIC_MEMORY_RERANK` / `EPISODIC_MEMORY_RERANK_MODEL` | `1` enables cross-encoder rerank; model default `Xenova/bge-reranker-base` |
 | `EPISODIC_MEMORY_DEDUP` / `EPISODIC_MEMORY_DEDUP_THRESHOLD` | `0` disables summary dedup; cosine cutoff default 0.95 |
 | `EPISODIC_MEMORY_RETRY_ALL` | Truthy: re-queue conversations marked `poison` for summary |
 | `EPISODIC_MEMORY_CONCURRENCY` | Summary workers (default 2); `sync -c N` overrides. The hook inherits it from the session env |

@@ -521,7 +521,7 @@ npm test
 npm run build
 ```
 
-On a fresh clone, the first `npm test` downloads the embedding and reranker models, which can exceed the default per-test timeouts. Raise the ceiling with `EPISODIC_MEMORY_TEST_TIMEOUT_MS` (it only extends timeouts, never shortens them):
+On a fresh clone, the first `npm test` downloads the embedding model, which can exceed the default per-test timeouts. Raise the ceiling with `EPISODIC_MEMORY_TEST_TIMEOUT_MS` (it only extends timeouts, never shortens them):
 
 ```bash
 EPISODIC_MEMORY_TEST_TIMEOUT_MS=180000 npm test
@@ -533,7 +533,7 @@ EPISODIC_MEMORY_TEST_TIMEOUT_MS=180000 npm test
 
 ```bash
 EPISODIC_MEMORY_DB_PATH=/path/to/copy/db.sqlite npx tsx scripts/eval-search/run.ts \
-  --questions .eval/questions.local.jsonl --label after --options '{"rerank":false}' \
+  --questions .eval/questions.local.jsonl --label after --options '{"mode":"both"}' \
   --ranks-out .eval/after.jsonl --compare .eval/before.jsonl
 ```
 

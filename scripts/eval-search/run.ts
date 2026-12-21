@@ -5,7 +5,7 @@
  *   EPISODIC_MEMORY_DB_PATH=/copy/of/db.sqlite \
  *   npx tsx scripts/eval-search/run.ts --questions .eval/questions.local.jsonl \
  *     --label baseline --ranks-out .eval/baseline.jsonl [--compare .eval/other.jsonl] \
- *     [--options '{"rerank":false}']
+ *     [--options '{"mode":"both"}']
  *
  * Point EPISODIC_MEMORY_DB_PATH at a copy of the index, never the live one:
  * opening a database runs schema migrations.

@@ -92,10 +92,6 @@ const SearchInputSchema = z
       .max(1)
       .optional()
       .describe('Drop semantic matches below this cosine similarity (0-1). Raises precision; ignored in text mode, which has no similarity.'),
-    rerank: z
-      .boolean()
-      .optional()
-      .describe('Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a reranker model on first use). Defaults to the EPISODIC_MEMORY_RERANK env switch.'),
     all_exchanges: z
       .boolean()
       .optional()
@@ -180,7 +176,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             git_branch: { type: 'string', minLength: 1, description: 'Filter by git branch name (exact match)' },
             repo: { type: 'string', pattern: '^/', description: 'Only this repo and its worktrees: absolute path of the main checkout' },
             min_score: { type: 'number', minimum: 0, maximum: 1, description: 'Drop semantic matches below this cosine similarity (0-1); ignored in text mode' },
-            rerank: { type: 'boolean', description: 'Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a model on first use)' },
             all_exchanges: { type: 'boolean', description: 'Return every matching exchange instead of one per conversation (default: false)' },
             response_format: { type: 'string', enum: ['markdown', 'json'], default: 'markdown' },
           },
@@ -242,7 +237,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           git_branch: params.git_branch,
           repo: params.repo,
           minScore: params.min_score,
-          rerank: params.rerank,
         };
 
         const results = await searchMultipleConcepts(params.query, options);
@@ -277,7 +271,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           git_branch: params.git_branch,
           repo: params.repo,
           minScore: params.min_score,
-          rerank: params.rerank,
           collapse: !params.all_exchanges,
         };
 

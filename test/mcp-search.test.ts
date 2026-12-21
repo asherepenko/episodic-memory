@@ -80,6 +80,12 @@ describe('MCP search repo scope', () => {
     expect(res.text).not.toContain('got "');
   });
 
+  it('mcp: rerank is no longer a parameter', async () => {
+    const res = await search({ query: 'zebra', rerank: true });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/rerank/);
+  });
+
   it('mcp: repo scopes both the exchange and the summary search', async () => {
     const unscoped = JSON.parse((await search({ query: 'zebra', response_format: 'json' })).text);
     expect(unscoped.results).toHaveLength(4);

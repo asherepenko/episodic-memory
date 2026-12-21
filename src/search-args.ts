@@ -10,7 +10,6 @@ export interface SearchArgs {
   repo?: string;
   limit: number;
   minScore?: number;
-  rerank?: boolean;
   allExchanges: boolean;
   queries: string[];
   help: boolean;
@@ -47,7 +46,7 @@ export function parseSearchArgs(args: string[]): SearchArgs {
       const v = parseFloat(args[++i]);
       if (Number.isFinite(v) && v >= 0 && v <= 1) out.minScore = v;
     }
-    else if (arg === '--rerank') out.rerank = true;
+    else if (arg === '--rerank') out.error = '--rerank was removed in 1.16.0: it ranked no better and was much slower';
     else if (arg === '--all-exchanges') out.allExchanges = true;
     else out.queries.push(arg);
   }

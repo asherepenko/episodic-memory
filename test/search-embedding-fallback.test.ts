@@ -47,8 +47,8 @@ describe('search falls back to BM25 when the embedding backend cannot load', () 
 
   it('returns text results without throwing and tries to load the model once', async () => {
     const { searchConversations } = await import('../src/search.js');
-    const first = await searchConversations('keystore', { mode: 'both', rerank: false });
-    const second = await searchConversations('keystore', { mode: 'vector', rerank: false });
+    const first = await searchConversations('keystore', { mode: 'both' });
+    const second = await searchConversations('keystore', { mode: 'vector' });
     expect(first.map(r => r.exchange.id)).toEqual(['x1']);
     expect(second.map(r => r.exchange.id)).toEqual(['x1']);
     expect(initEmbeddings).toHaveBeenCalledTimes(1);
@@ -59,7 +59,7 @@ describe('search falls back to BM25 when the embedding backend cannot load', () 
 
   it('notes the fallback in formatted output', async () => {
     const { searchConversations, formatResults } = await import('../src/search.js');
-    const results = await searchConversations('keystore', { rerank: false });
+    const results = await searchConversations('keystore', {});
     const out = await formatResults(results);
     expect(out).toContain('keyword (BM25) search');
   });
