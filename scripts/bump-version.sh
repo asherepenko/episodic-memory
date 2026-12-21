@@ -187,6 +187,10 @@ cmd_bump() {
     printf "  %-45s  %s -> %s\n" "$path ($field)" "$old_ver" "$new_version"
   done < <(declared_files)
 
+  # src/version.ts is committed and generated from package.json.
+  node "$REPO_ROOT/scripts/generate-version.js"
+  printf "  %-45s  regenerated\n" "src/version.ts"
+
   echo ""
   echo "Done. Running audit to check for missed files..."
   echo ""
