@@ -13,8 +13,6 @@ export interface SearchOptions {
     now?: Date;
     /** drop matches below this cosine similarity (0-1); text mode has none, so it is unaffected */
     minScore?: number;
-    /** rerank a larger candidate pool with a cross-encoder; undefined → EPISODIC_MEMORY_RERANK env */
-    rerank?: boolean;
     /** one result per conversation (its best-ranked exchange); default true */
     collapse?: boolean;
 }

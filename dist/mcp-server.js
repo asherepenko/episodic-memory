@@ -8023,7 +8023,7 @@ var VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    VERSION = "1.15.0";
+    VERSION = "1.16.0";
   }
 });
 
@@ -26195,49 +26195,6 @@ var StdioServerTransport = class {
 init_db();
 init_embeddings();
 
-// src/reranker.ts
-init_transformers_runtime();
-var RERANKER_MODEL_ID = process.env.EPISODIC_MEMORY_RERANK_MODEL ?? "Xenova/bge-reranker-base";
-var RERANKER_DTYPE = "q8";
-var loadPromise = null;
-function load2() {
-  if (!loadPromise) {
-    loadPromise = (async () => {
-      console.error("Loading reranker model (first run may take time)...");
-      const { AutoModelForSequenceClassification, AutoTokenizer } = await loadTransformers();
-      const [model, tokenizer] = await Promise.all([
-        AutoModelForSequenceClassification.from_pretrained(RERANKER_MODEL_ID, {
-          dtype: RERANKER_DTYPE,
-          progress_callback: () => {
-          }
-        }),
-        AutoTokenizer.from_pretrained(RERANKER_MODEL_ID)
-      ]);
-      console.error("Reranker model loaded");
-      return { model, tokenizer };
-    })().catch((err) => {
-      loadPromise = null;
-      throw err;
-    });
-  }
-  return loadPromise;
-}
-async function rerankScores(query, passages) {
-  if (passages.length === 0) return [];
-  const { model, tokenizer } = await load2();
-  const inputs = tokenizer(
-    passages.map(() => query),
-    { text_pair: passages, padding: true, truncation: true }
-  );
-  const { logits } = await model(inputs);
-  return Array.from(logits.data, Number);
-}
-function isRerankEnabled(flag) {
-  if (flag !== void 0) return flag;
-  const env = process.env.EPISODIC_MEMORY_RERANK;
-  return env === "1" || env === "true";
-}
-
 // src/summary-search.ts
 var SUMMARY_COLUMNS = "s.exchange_id AS id, s.archive_path, s.timestamp, s.decisions";
 function hitFromRow(row) {
@@ -26467,19 +26424,6 @@ function repoCwdClause(alias, repo) {
     params: [repo, `${repo}/`, `${repo}0`, `${wt}/`, `${wt}0`]
   };
 }
-var RERANK_POOL = 50;
-var rerankUnavailable = false;
-async function tryRerank(query, passages) {
-  if (rerankUnavailable) return null;
-  try {
-    return await rerankScores(query, passages);
-  } catch (err) {
-    rerankUnavailable = true;
-    const reason = err instanceof Error ? err.message : String(err);
-    console.error(`episodic-memory: reranker unavailable (${reason}); keeping the fused ranking.`);
-    return null;
-  }
-}
 function buildSearchFilters(options, alias = "e") {
   const parts = [];
   const params = [];
@@ -26605,9 +26549,6 @@ function collapseBySession(results) {
     return true;
   });
 }
-function sigmoid(x2) {
-  return 1 / (1 + Math.exp(-x2));
-}
 var embeddingAttempt = null;
 var embeddingFailure = null;
 function recordEmbeddingFailure(err) {
@@ -26636,10 +26577,8 @@ async function searchConversations(query, options = {}) {
   options = { ...options, repo: options.repo === void 0 ? void 0 : normalizeRepo(options.repo) };
   const { limit = 10, after, before } = options;
   let mode = options.mode ?? "both";
-  const rerankOn = isRerankEnabled(options.rerank);
   const collapse2 = options.collapse ?? true;
-  const baseLimit = rerankOn ? Math.min(Math.max(limit * 5, 25), RERANK_POOL) : limit;
-  const retrieveLimit = collapse2 && !rerankOn ? baseLimit * COLLAPSE_FANOUT : baseLimit;
+  const retrieveLimit = collapse2 ? limit * COLLAPSE_FANOUT : limit;
   if (after) validateISODate(after, "--after");
   if (before) validateISODate(before, "--before");
   let queryEmbedding;
@@ -26760,12 +26699,6 @@ async function searchConversations(query, options = {}) {
   let out = mapped;
   if (options.minScore !== void 0) {
     out = out.filter((r) => passesMinScore(r, options.minScore));
-  }
-  const scores = rerankOn && out.length > 1 ? await tryRerank(query, out.map((r) => `User: ${r.exchange.userMessage}
-
-Assistant: ${r.exchange.assistantMessage}`)) : null;
-  if (scores) {
-    out = out.map((r, i) => ({ r, score: scores[i] ?? -Infinity })).sort((a, b2) => b2.score - a.score).map((x2) => ({ ...x2.r, similarity: Number.isFinite(x2.score) ? sigmoid(x2.score) : 0 }));
   }
   if (collapse2) out = collapseBySession(out);
   return out.slice(0, limit).map(({ textOnly: _textOnly, ...r }) => r);
@@ -26899,9 +26832,8 @@ async function searchMultipleConcepts(concepts, options = {}) {
     return [];
   }
   const conceptResults = await Promise.all(
-    // Reranking is a single-query relevance reorder; multi-concept does its own
-    // AND-merge ranking, so keep each concept search on pure vector retrieval.
-    concepts.map((concept) => searchConversations(concept, { ...options, limit: limit * 5, mode: "vector", rerank: false }))
+    // Multi-concept does its own AND-merge ranking, so each concept search is pure vector retrieval.
+    concepts.map((concept) => searchConversations(concept, { ...options, limit: limit * 5, mode: "vector" }))
   );
   const conversationMap = /* @__PURE__ */ new Map();
   conceptResults.forEach((results, conceptIndex) => {
@@ -28637,7 +28569,6 @@ var SearchInputSchema = external_exports.object({
   git_branch: external_exports.string().min(1).optional().describe("Filter by git branch name (exact match)"),
   repo: external_exports.string().regex(/^\//, "repo must be an absolute path").optional().describe("Only this repo and its worktrees: absolute path of the main checkout"),
   min_score: external_exports.number().min(0).max(1).optional().describe("Drop semantic matches below this cosine similarity (0-1). Raises precision; ignored in text mode, which has no similarity."),
-  rerank: external_exports.boolean().optional().describe("Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a reranker model on first use). Defaults to the EPISODIC_MEMORY_RERANK env switch."),
   all_exchanges: external_exports.boolean().optional().describe("Return every matching exchange instead of one per conversation (default: false). Single-concept searches only."),
   response_format: ResponseFormatEnum.default("markdown").describe(
     'Output format: "markdown" for human-readable or "json" for machine-readable (default: "markdown")'
@@ -28689,7 +28620,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             git_branch: { type: "string", minLength: 1, description: "Filter by git branch name (exact match)" },
             repo: { type: "string", pattern: "^/", description: "Only this repo and its worktrees: absolute path of the main checkout" },
             min_score: { type: "number", minimum: 0, maximum: 1, description: "Drop semantic matches below this cosine similarity (0-1); ignored in text mode" },
-            rerank: { type: "boolean", description: "Rerank a larger candidate pool with a cross-encoder for higher precision (slower; downloads a model on first use)" },
             all_exchanges: { type: "boolean", description: "Return every matching exchange instead of one per conversation (default: false)" },
             response_format: { type: "string", enum: ["markdown", "json"], default: "markdown" }
           },
@@ -28743,8 +28673,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           session_id: params.session_id,
           git_branch: params.git_branch,
           repo: params.repo,
-          minScore: params.min_score,
-          rerank: params.rerank
+          minScore: params.min_score
         };
         const results = await searchMultipleConcepts(params.query, options);
         const scope = params.repo === void 0 ? void 0 : normalizeRepo(params.repo);
@@ -28778,7 +28707,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           git_branch: params.git_branch,
           repo: params.repo,
           minScore: params.min_score,
-          rerank: params.rerank,
           collapse: !params.all_exchanges
         };
         const results = await searchConversations(params.query, options);

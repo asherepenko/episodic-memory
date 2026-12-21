@@ -8,7 +8,6 @@ export interface SearchArgs {
     repo?: string;
     limit: number;
     minScore?: number;
-    rerank?: boolean;
     allExchanges: boolean;
     queries: string[];
     help: boolean;

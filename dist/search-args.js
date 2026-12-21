@@ -40,7 +40,7 @@ export function parseSearchArgs(args) {
                 out.minScore = v;
         }
         else if (arg === '--rerank')
-            out.rerank = true;
+            out.error = '--rerank was removed in 1.16.0: it ranked no better and was much slower';
         else if (arg === '--all-exchanges')
             out.allExchanges = true;
         else

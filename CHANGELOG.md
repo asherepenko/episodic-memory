@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] - 2026-12-21
+
+### Removed
+- **Cross-encoder rerank.** The opt-in `--rerank` flag, the MCP `rerank` parameter and the `EPISODIC_MEMORY_RERANK` / `EPISODIC_MEMORY_RERANK_MODEL` settings are gone. On 15 real past searches, judged blind, it ranked no better than the default search, put the right session first less often (7 of 15 vs 11 of 15), and was about 5× slower once warm and minutes slower cold. Passing `--rerank` now prints an error instead of being treated as a search word; an MCP call that sends `rerank` gets a validation error. The reranker model is no longer downloaded.
+
+### Fixed
+- **A fresh clone runs its tests without a build first.** `src/version.ts` is now committed, so tests and type checks no longer fail with "Cannot find module ../src/version.js".
+- **Builds ship the same bundled libraries.** `zod`, the MCP SDK and `marked`, which are built into `dist/mcp-server.js`, are pinned to exact versions, so a fresh install no longer slips newer copies into the bundle.
+
 ## [1.15.0] - 2026-12-19
 
 ### Added

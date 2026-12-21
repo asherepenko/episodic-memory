@@ -1,6 +1,5 @@
 import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding, EMBEDDER, EmbeddingUnavailableError } from './embeddings.js';
-import { rerankScores, isRerankEnabled } from './reranker.js';
 import { searchSummaries } from './summary-search.js';
 import { parseSummary } from './summary-index.js';
 import { queryTokens, buildSnippet } from './snippet.js';
@@ -36,23 +35,6 @@ export function repoCwdClause(alias, repo) {
         sql: `(${cwd} = ? OR (${cwd} >= ? AND ${cwd} < ?) OR (${cwd} >= ? AND ${cwd} < ?))`,
         params: [repo, `${repo}/`, `${repo}0`, `${wt}/`, `${wt}0`],
     };
-}
-/** Candidate pool size when reranking: retrieve more, rerank, keep top `limit`. */
-const RERANK_POOL = 50;
-let rerankUnavailable = false;
-/** Rerank scores, or null when the cross-encoder can't load (fused order is kept). */
-async function tryRerank(query, passages) {
-    if (rerankUnavailable)
-        return null;
-    try {
-        return await rerankScores(query, passages);
-    }
-    catch (err) {
-        rerankUnavailable = true;
-        const reason = err instanceof Error ? err.message : String(err);
-        console.error(`episodic-memory: reranker unavailable (${reason}); keeping the fused ranking.`);
-        return null;
-    }
 }
 /**
  * Build the AND-clause and bound-parameter list that constrains a search
@@ -223,10 +205,6 @@ export function collapseBySession(results) {
         return true;
     });
 }
-/** Logistic squash of a cross-encoder logit into 0-1. */
-function sigmoid(x) {
-    return 1 / (1 + Math.exp(-x));
-}
 // Per-process memory of an embedding-backend failure: the load is attempted at
 // most once, concurrent callers share that attempt, and a later process retries.
 let embeddingAttempt = null;
@@ -261,12 +239,8 @@ export async function searchConversations(query, options = {}) {
     options = { ...options, repo: options.repo === undefined ? undefined : normalizeRepo(options.repo) };
     const { limit = 10, after, before } = options;
     let mode = options.mode ?? 'both';
-    const rerankOn = isRerankEnabled(options.rerank);
-    // When reranking, retrieve a larger pool to rerank, then keep the top `limit`.
     const collapse = options.collapse ?? true;
-    const baseLimit = rerankOn ? Math.min(Math.max(limit * 5, 25), RERANK_POOL) : limit;
-    // The rerank pool is already wide; widening it again would slow the cross-encoder.
-    const retrieveLimit = collapse && !rerankOn ? baseLimit * COLLAPSE_FANOUT : baseLimit;
+    const retrieveLimit = collapse ? limit * COLLAPSE_FANOUT : limit;
     // Validate date parameters
     if (after)
         validateISODate(after, '--after');
@@ -359,7 +333,7 @@ export async function searchConversations(query, options = {}) {
         for (const row of hydrated)
             rowById.set(row.id, row);
     }
-    // Recency reorders the fused list before minScore and rerank; a session's
+    // Recency reorders the fused list before minScore; a session's
     // age is its latest activity, so the summary timestamp wins when newer.
     const ranked = rankWithRecency(fusedScored.filter(f => rowById.has(f.row.id)).map(f => {
         const row = rowById.get(f.row.id);
@@ -425,18 +399,6 @@ export async function searchConversations(query, options = {}) {
     let out = mapped;
     if (options.minScore !== undefined) {
         out = out.filter(r => passesMinScore(r, options.minScore));
-    }
-    // Optional cross-encoder rerank over the larger retrieved pool, then keep the
-    // top `limit`. Reorders by joint query/passage relevance; the displayed
-    // similarity becomes the reranker's relevance (sigmoid of its logit).
-    const scores = rerankOn && out.length > 1
-        ? await tryRerank(query, out.map(r => `User: ${r.exchange.userMessage}\n\nAssistant: ${r.exchange.assistantMessage}`))
-        : null;
-    if (scores) {
-        out = out
-            .map((r, i) => ({ r, score: scores[i] ?? -Infinity }))
-            .sort((a, b) => b.score - a.score)
-            .map(x => ({ ...x.r, similarity: Number.isFinite(x.score) ? sigmoid(x.score) : 0 }));
     }
     if (collapse)
         out = collapseBySession(out);
@@ -587,9 +549,8 @@ export async function searchMultipleConcepts(concepts, options = {}) {
     }
     // Search for each concept independently
     const conceptResults = await Promise.all(
-    // Reranking is a single-query relevance reorder; multi-concept does its own
-    // AND-merge ranking, so keep each concept search on pure vector retrieval.
-    concepts.map(concept => searchConversations(concept, { ...options, limit: limit * 5, mode: 'vector', rerank: false })));
+    // Multi-concept does its own AND-merge ranking, so each concept search is pure vector retrieval.
+    concepts.map(concept => searchConversations(concept, { ...options, limit: limit * 5, mode: 'vector' })));
     // Build map of conversation path -> array of results (one per concept)
     const conversationMap = new Map();
     conceptResults.forEach((results, conceptIndex) => {
