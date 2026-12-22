@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.0] - 2026-12-22
+
+### Added
+- **Fill in corrections for older summaries.** `episodic-memory index --resummarize --since <time>` writes a new summary for conversations whose summary has no corrections data, using the archived transcripts, so no session needs a restart. Add `--dry-run` to see how many conversations and model calls it takes, and `--project` or `--limit` to do fewer. The old summary stays if the new one fails or is worse. Redone sessions show up in `summaries --after-seq`. A large run can take hours and sync is skipped until it ends, so use `--limit` to go in steps.
+
+### Fixed
+- **An API error is no longer saved as a summary.** When Claude's API failed and sent the error back as text, that text could become the conversation's summary. It now counts as a failed attempt. If only the last step of a long conversation fails, its part summaries are used.
+- **A long conversation that always fails partway is given up after three attempts.** Its finished parts reset the count, so every sync tried it again and paid for it again.
+
 ## [1.16.0] - 2026-12-21
 
 ### Removed

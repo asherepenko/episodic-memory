@@ -9,7 +9,7 @@
     {
       "name": "episodic-memory",
       "description": "Semantic search for agent conversations. Remember past discussions, decisions, and patterns.",
-      "version": "1.16.0",
+      "version": "1.17.0",
       "source": "./",
       "author": {
         "name": "Andrew Sherepenko",
