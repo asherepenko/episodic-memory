@@ -161,6 +161,7 @@ episodic-memory sync
 # Index conversations manually
 episodic-memory index --cleanup
 episodic-memory index --summaries   # index every session summary now (sync does up to 500 per run)
+episodic-memory index --resummarize --since 2026-01-01T00:00:00Z --dry-run   # count summaries with no corrections data; drop --dry-run to redo them
 
 # Search conversations
 episodic-memory search "React Router authentication"

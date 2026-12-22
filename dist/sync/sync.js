@@ -15,7 +15,7 @@ const EXCLUSION_MARKERS = [
 // inside the first 32 KB of any transcript. Reading the entire JSONL is
 // wasteful for multi-megabyte conversations.
 const MARKER_SCAN_BYTES = 32 * 1024;
-function shouldSkipConversation(filePath) {
+export function shouldSkipConversation(filePath) {
     let fd;
     try {
         fd = fs.openSync(filePath, 'r');
@@ -314,6 +314,7 @@ export function createSyncSession(destDir, options = {}) {
             let finished = 0;
             async function summarizeOne(filePath, index) {
                 const startedAt = Date.now();
+                const pre = store.load(filePath);
                 const project = path.basename(path.dirname(filePath));
                 emit({ type: 'summary-start', file: filePath, project, index, total });
                 // Rows are numbered in completion order so parallel workers print 1, 2, 3...
@@ -330,7 +331,6 @@ export function createSyncSession(destDir, options = {}) {
                     }
                     // Only resume chunks if exchange count still matches; otherwise the
                     // conversation grew/shrank and cached chunks are stale.
-                    const pre = store.load(filePath);
                     const initialChunkSummaries = pre.kind === 'inProgress' && pre.totalExchanges === exchanges.length
                         ? pre.chunkSummaries
                         : [];
@@ -363,6 +363,10 @@ export function createSyncSession(destDir, options = {}) {
                 }
                 catch (error) {
                     const msg = error instanceof Error ? error.message : String(error);
+                    // Finished chunks saved `inProgress` over the earlier failure count; put it
+                    // back, or a conversation that always fails partway is retried forever.
+                    if (pre.kind === 'poison')
+                        store.save(filePath, pre);
                     const newState = store.recordFailure(filePath, msg);
                     const attempts = newState.kind === 'poison' ? newState.attempts : 0;
                     log.warn(`    failed ${path.basename(filePath)} after ${Date.now() - startedAt}ms (attempt ${attempts}/${MAX_ATTEMPTS}): ${msg}`);

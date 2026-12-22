@@ -5,6 +5,7 @@ import { getDbPath, getArchiveDir } from './paths.js';
 import fs from 'fs';
 import path from 'path';
 import { acquireSyncLock, runSync, summariesCommand } from './sync-run.js';
+import { resummarizeCommand } from './resummarize-cli.js';
 import { createUi, num, plural, tildify } from './cli-ui.js';
 const command = process.argv[2];
 // Parse --concurrency flag from remaining args
@@ -137,11 +138,12 @@ async function rebuild() {
 }
 async function main() {
     try {
-        if (process.argv.includes('--summaries')) {
-            // index-conversations injects `index-all` when no command word is given.
-            const args = process.argv.slice(2);
-            process.exit(await summariesCommand(args[0] === 'index-all' ? args.slice(1) : args));
-        }
+        // index-conversations injects `index-all` when no command word is given.
+        const args = process.argv.slice(command === 'index-all' ? 3 : 2);
+        if (args.includes('--resummarize'))
+            process.exit(await resummarizeCommand(args));
+        if (args.includes('--summaries'))
+            process.exit(await summariesCommand(args));
         switch (command) {
             case 'index-session':
                 const sessionId = process.argv[3];

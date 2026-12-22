@@ -114,6 +114,9 @@ export function formatConversationText(exchanges: ConversationExchange[]): strin
 }
 
 export function extractSummary(text: string): string {
+  // The SDK can return an API failure as ordinary result text. Storing that as
+  // a summary would mark the conversation done.
+  if (/^\s*API Error(:| \()/.test(text)) throw new Error(text.trim().split('\n')[0].slice(0, 300));
   const match = text.match(/<summary>(.*?)<\/summary>/s);
   if (match) {
     return match[1].trim();
@@ -424,13 +427,21 @@ Your synthesis:`;
 
 type Tier = 'short' | 'medium' | 'long';
 
+const MAX_SINGLE_CALL_EXCHANGES = 15;
+const CHUNK_SIZE = 8;
+
+/** Model calls summarizeConversation makes for a conversation of this many exchanges. */
+export function estimateSummaryCalls(exchanges: number): number {
+  return exchanges <= MAX_SINGLE_CALL_EXCHANGES ? 1 : Math.ceil(exchanges / CHUNK_SIZE) + 1;
+}
+
 function pickTier(exchanges: ConversationExchange[]): Tier {
   const totalChars = exchanges.reduce(
     (sum, ex) => sum + (ex.userMessage?.length ?? 0) + (ex.assistantMessage?.length ?? 0),
     0
   );
 
-  if (exchanges.length <= 15) {
+  if (exchanges.length <= MAX_SINGLE_CALL_EXCHANGES) {
     if (exchanges.length <= 3 && totalChars < 2000) return 'short';
     return 'medium';
   }
@@ -606,6 +617,8 @@ class HierarchicalSession {
 
 export interface SummarizeOptions {
   sessionId?: string;
+  /** Throw when the final synthesis fails, instead of returning the joined part summaries. */
+  requireSynthesis?: boolean;
   /** Pre-existing chunk summaries (resumption from a previous run). */
   initialChunkSummaries?: string[];
   /** Called after each chunk completes; caller persists. */
@@ -682,7 +695,7 @@ export async function summarizeConversation(
   // Long → hierarchical
   log.info(`  Long conversation (${exchanges.length} exchanges) - using hierarchical summarization`);
 
-  const chunks = chunkExchanges(exchanges, 8);
+  const chunks = chunkExchanges(exchanges, CHUNK_SIZE);
   log.info(`  Split into ${chunks.length} chunks`);
 
   // Discard cached chunks that exceed current chunk count — chunkSize change or
@@ -730,6 +743,7 @@ export async function summarizeConversation(
       const result = await session.send(synthesisPrompt);
       return extractSummary(result);
     } catch (error) {
+      if (opts.requireSynthesis) throw error;
       const msg = error instanceof Error ? error.message : String(error);
       log.warn(`  Synthesis failed (${msg}), using chunk summaries`);
       // Keep partial — synthesis can be retried next run from cached chunks.

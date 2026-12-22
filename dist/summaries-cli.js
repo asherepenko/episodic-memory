@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { normalizeRepo } from './search.js';
+import { parseSince, UsageError } from './since.js';
 import { exportSummaries } from './summaries-export.js';
 const USAGE = 'Usage: episodic-memory summaries (--since <RFC3339> | --after-seq <N>) [--repo <abs-path>] --json';
 const HELP = `
@@ -15,26 +16,6 @@ The format is documented in docs/export-contract.md.
   --repo <path>     Only sessions in this repo or its __worktrees checkouts.
   --json            Required. Print one JSON document on stdout.
 `;
-const SINCE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
-class UsageError extends Error {
-}
-/** The literal date, before any offset, must exist on the calendar. */
-function realDate(y, m, d) {
-    const t = new Date(0);
-    t.setUTCFullYear(y, m - 1, d);
-    return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
-}
-function parseSince(value) {
-    const m = SINCE.exec(value);
-    const ms = Date.parse(value);
-    if (!m || !Number.isFinite(ms) || !realDate(Number(m[1]), Number(m[2]), Number(m[3]))) {
-        throw new UsageError(`invalid --since "${value}"`);
-    }
-    const iso = new Date(ms).toISOString();
-    if (!/^\d{4}-/.test(iso))
-        throw new UsageError(`--since "${value}" is outside years 0000-9999`);
-    return iso;
-}
 function parseQuery(argv) {
     let parsed;
     try {

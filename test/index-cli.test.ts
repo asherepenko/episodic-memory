@@ -44,4 +44,41 @@ describe('episodic-memory index --summaries (real argv)', () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('--summaries cannot be combined with');
   }, 130_000);
+
+  it('--resummarize --dry-run reports zero rows on an empty archive', () => {
+    const result = run('--resummarize', '--since', '2026-12-01T00:00:00Z', '--dry-run');
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('0 conversations');
+  }, 130_000);
+
+  it('--resummarize says in one line that a sync is running', () => {
+    const logs = path.join(dir, 'logs');
+    fs.mkdirSync(logs);
+    fs.writeFileSync(path.join(logs, 'episodic-memory-sync.lock'), JSON.stringify({ pid: process.pid, token: null }));
+    const result = run('--resummarize', '--since', '2026-12-01T00:00:00Z');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('sync is running');
+    expect(result.stderr).not.toContain('    at ');
+  }, 130_000);
+
+  it('--resummarize accepts a project name that starts with a dash', () => {
+    fs.mkdirSync(path.join(dir, 'archive', '-Users-me-app'));
+    const result = run('--resummarize', '--since', '2026-12-01T00:00:00Z', '--project', '-Users-me-app', '--dry-run');
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  }, 130_000);
+
+  it.each([
+    [['--resummarize']],
+    [['--resummarize', '--since', 'yesterday']],
+    [['--resummarize', '--since', '2026-12-01T00:00:00Z', '--limit', '0']],
+    [['--resummarize', '--since', '2026-12-01T00:00:00Z', '--summaries']],
+    [['--cleanup', '--resummarize', '--since', '2026-12-01T00:00:00Z']],
+    [['--resummarize', '--since', '2026-12-01T00:00:00Z', '--project', 'nope']],
+  ])('refuses bad --resummarize usage: %j', args => {
+    const result = run(...args);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('episodic-memory index --resummarize');
+  }, 130_000);
 });

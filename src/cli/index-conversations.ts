@@ -43,6 +43,8 @@ COMMANDS:
   --verify       Check index health
   --repair       Fix detected issues
   --rebuild      Delete DB and re-index everything (asks first; --yes skips)
+  --resummarize  Redo summaries that have no corrections data
+                 (needs --since; see --resummarize --help)
 
 OPTIONS:
   --concurrency N    Parallel summarization (1-16, default: 2)

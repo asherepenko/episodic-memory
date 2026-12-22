@@ -139,6 +139,13 @@ export function summaryPathFor(archivePath: string): string {
   return (archivePath.endsWith('.jsonl') ? archivePath.slice(0, -'.jsonl'.length) : archivePath) + '-summary.txt';
 }
 
+/** Why a summary gets no row in the index, or null when it gets one. */
+export function skipReason(parsed: ParsedSummary): 'pointer' | 'trivial' | null {
+  if (parsed.kind === 'pointer') return 'pointer';
+  if (parsed.kind === 'trivial' || (parsed.kind === 'prose' && parsed.body === '')) return 'trivial';
+  return null;
+}
+
 function sameMeta(a: MainExchange, b: MainExchange): boolean {
   return META_FIELDS.every(f => (a[f] ?? null) === (b[f] ?? null));
 }
@@ -208,6 +215,51 @@ function takeSnapshot(db: Database.Database): Snapshot {
   return { paths, rows, markers, vecIds, mains };
 }
 
+/** The snapshot for a few paths, read by index lookups instead of a full pass over exchanges. */
+function takeSnapshotOf(db: Database.Database, paths: string[]): Snapshot {
+  const row = db.prepare('SELECT exchange_id, session_id, project, cwd, timestamp, summary_mtime_ms FROM session_summaries WHERE archive_path = ?');
+  const marker = db.prepare('SELECT summary_mtime_ms, reason FROM session_summary_skips WHERE archive_path = ?');
+  const vec = db.prepare('SELECT id FROM vec_session_summaries WHERE id = ?');
+  const main = db.prepare(`
+    SELECT id AS exchange_id, session_id, project, cwd,
+      (SELECT MAX(timestamp) FROM exchanges WHERE archive_path = ? AND COALESCE(is_sidechain, 0) = 0) AS timestamp
+    FROM exchanges WHERE archive_path = ? AND COALESCE(is_sidechain, 0) = 0
+    ORDER BY line_start, id LIMIT 1`);
+  const snap: Snapshot = { paths, rows: new Map(), markers: new Map(), vecIds: new Set(), mains: new Map() };
+  for (const p of paths) {
+    const r = row.get(p) as IndexedRow | undefined;
+    if (r) snap.rows.set(p, r);
+    const m = marker.get(p) as Marker | undefined;
+    if (m) snap.markers.set(p, m);
+    if (vec.get(p)) snap.vecIds.add(p);
+    const e = main.get(p, p) as MainExchange | undefined;
+    if (e) snap.mains.set(p, e);
+  }
+  return snap;
+}
+
+/**
+ * Conversations whose summary file is new, changed or gone since it was indexed,
+ * plus those skipped for want of a main exchange that has since arrived. Uses file
+ * times and index lookups, so it never reads all exchange rows. Changes to a row's metadata alone are left to the full pass each sync makes.
+ */
+export function findWaitingSummaries(db: Database.Database): string[] {
+  const seen = new Map<string, number>();
+  const arrived = new Set<string>();
+  const hasMain = db.prepare('SELECT 1 FROM exchanges WHERE archive_path = ? AND COALESCE(is_sidechain, 0) = 0 LIMIT 1');
+  for (const m of db.prepare('SELECT archive_path, summary_mtime_ms, reason FROM session_summary_skips').all() as Array<Marker & { archive_path: string }>) {
+    seen.set(m.archive_path, m.summary_mtime_ms);
+    if (m.reason === 'no-main-exchange' && hasMain.get(m.archive_path)) arrived.add(m.archive_path);
+  }
+  for (const r of db.prepare('SELECT archive_path, summary_mtime_ms FROM session_summaries').all() as Array<{ archive_path: string; summary_mtime_ms: number }>) {
+    seen.set(r.archive_path, r.summary_mtime_ms);
+  }
+  const paths = new Set(seen.keys());
+  for (const r of db.prepare('SELECT DISTINCT archive_path FROM exchanges').all() as Array<{ archive_path: string }>) paths.add(r.archive_path);
+  return [...paths].filter(p => !/[\\/]subagents[\\/]/.test(p)
+    && (arrived.has(p) || statMtime(summaryPathFor(p)) !== seen.get(p)));
+}
+
 function planPath(snap: Snapshot, archivePath: string): Action | null {
   const row = snap.rows.get(archivePath);
   const marker = snap.markers.get(archivePath);
@@ -242,9 +294,36 @@ function planPath(snap: Snapshot, archivePath: string): Action | null {
     return skip('unreadable');
   }
   const parsed = parseSummary(raw);
-  if (parsed.kind === 'pointer') return skip('pointer');
-  if (parsed.kind === 'trivial' || (parsed.kind === 'prose' && parsed.body === '')) return skip('trivial');
+  const reason = skipReason(parsed);
+  if (reason) return skip(reason);
   return { kind: 'index', path: archivePath, mtime, meta, parsed, text: embedText(parsed) };
+}
+
+function planActions(db: Database.Database, paths?: string[]): Action[] {
+  const snap = paths ? takeSnapshotOf(db, paths) : takeSnapshot(db);
+  const actions: Action[] = [];
+  for (const p of snap.paths) {
+    const action = planPath(snap, p);
+    if (action) actions.push(action);
+  }
+  return actions;
+}
+
+/** The parts of an index row that indexSummaries would leave. */
+export interface PlannedRow {
+  timestamp: string;
+  /** undefined: the row keeps its stored corrections. */
+  corrections?: Correction[] | null;
+}
+
+/** What indexSummaries would change for these paths, without writing; null: no row would be left. */
+export function planSummaryIndex(db: Database.Database, paths: string[]): Map<string, PlannedRow | null> {
+  return new Map(planActions(db, paths).map(a => [
+    a.path,
+    a.kind === 'index' ? { timestamp: a.meta.timestamp, corrections: a.parsed.corrections }
+      : a.kind === 'meta' ? { timestamp: a.meta.timestamp }
+      : null,
+  ]));
 }
 
 function prepareWrites(db: Database.Database) {
@@ -297,6 +376,8 @@ function prepareWrites(db: Database.Database) {
 export async function indexSummaries(
   db: Database.Database,
   opts: {
+    /** Only these conversations; default: all, which reads every exchange row. */
+    paths?: string[];
     limit?: number;
     deadlineMs?: number;
     /** paths written per transaction; the sync phase uses 1, the CLI 50 */
@@ -306,12 +387,7 @@ export async function indexSummaries(
 ): Promise<IndexSummariesResult> {
   db.exec('CREATE INDEX IF NOT EXISTS idx_exchanges_cwd ON exchanges(cwd)');
 
-  const snap = takeSnapshot(db);
-  const actions: Action[] = [];
-  for (const p of snap.paths) {
-    const action = planPath(snap, p);
-    if (action) actions.push(action);
-  }
+  const actions = planActions(db, opts.paths);
 
   const limit = opts.limit ?? Infinity;
   const deadlineMs = opts.deadlineMs ?? Infinity;

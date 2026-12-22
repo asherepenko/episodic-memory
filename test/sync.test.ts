@@ -23,10 +23,13 @@ describe('sync command', () => {
 
     // Set DB path for sync to use
     process.env.TEST_DB_PATH = dbPath;
+    // Without this, sync counts failures across the developer's real archive.
+    process.env.EPISODIC_MEMORY_CONFIG_DIR = join(testDir, 'config');
   });
 
   afterEach(() => {
     delete process.env.TEST_DB_PATH;
+    delete process.env.EPISODIC_MEMORY_CONFIG_DIR;
     try {
       rmSync(testDir, { recursive: true, force: true });
     } catch (error) {

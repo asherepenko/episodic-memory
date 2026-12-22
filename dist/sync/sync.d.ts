@@ -1,4 +1,5 @@
 import { SyncState, type ConversationSyncStateStore } from './conversation-sync-state.js';
+export declare function shouldSkipConversation(filePath: string): boolean;
 export interface SyncResult {
     copied: number;
     skipped: number;

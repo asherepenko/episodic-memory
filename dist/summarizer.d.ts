@@ -65,8 +65,12 @@ export declare function buildShortPrompt(conversationText: string): string;
 export declare function buildMediumPrompt(conversationText: string, includeText: boolean): string;
 export declare function buildChunkPrompt(chunkText: string, chunkNum: number, totalChunks: number): string;
 export declare function buildSynthesisPrompt(chunkSummaries: string[]): string;
+/** Model calls summarizeConversation makes for a conversation of this many exchanges. */
+export declare function estimateSummaryCalls(exchanges: number): number;
 export interface SummarizeOptions {
     sessionId?: string;
+    /** Throw when the final synthesis fails, instead of returning the joined part summaries. */
+    requireSynthesis?: boolean;
     /** Pre-existing chunk summaries (resumption from a previous run). */
     initialChunkSummaries?: string[];
     /** Called after each chunk completes; caller persists. */
