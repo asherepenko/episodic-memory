@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { getDbPath, getExcludedProjects, findJsonlFiles, entryIsDirectory } from './paths.js';
+import { getArchiveDir, getDbPath, getExcludedProjects, findJsonlFiles, entryIsDirectory } from './paths.js';
 import { openDatabase } from './db.js';
 import type Database from 'better-sqlite3';
 import { createUi, num, plural, type Ui } from './cli-ui.js';
@@ -11,6 +11,10 @@ export interface IndexStats {
   totalConversations: number;
   conversationsWithSummaries: number;
   conversationsWithoutSummaries: number;
+  /** A sync will still summarize these: new ones, and ones that grew since their summary. */
+  conversationsWaiting: number;
+  /** Have a summary of everything in them so far. */
+  conversationsUpToDate: number;
   totalExchanges: number;
   dateRange?: {
     earliest: string;
@@ -107,6 +111,8 @@ export async function getIndexStats(dbPath?: string, options: IndexStatsOptions 
       totalConversations: 0,
       conversationsWithSummaries: 0,
       conversationsWithoutSummaries: 0,
+      conversationsWaiting: 0,
+      conversationsUpToDate: 0,
       totalExchanges: 0,
       projectCount: 0,
     };
@@ -125,6 +131,8 @@ export async function getIndexStats(dbPath?: string, options: IndexStatsOptions 
         totalConversations: 0,
         conversationsWithSummaries: 0,
         conversationsWithoutSummaries: 0,
+        conversationsWaiting: 0,
+        conversationsUpToDate: 0,
         totalExchanges: 0,
         projectCount: 0,
       };
@@ -135,13 +143,21 @@ export async function getIndexStats(dbPath?: string, options: IndexStatsOptions 
     // (#91) and error sentinels (#96) so stats reflect actual coverage.
     const { hasRealSummary } = await import('./summary-sentinel.js');
     const conversationPaths = db.prepare('SELECT DISTINCT archive_path FROM exchanges').all() as Array<{ archive_path: string }>;
+    const { summaryProgress } = await import('./sync/conversation-sync-state.js');
+    const excluded = new Set(getExcludedProjects());
+    const archiveDir = getArchiveDir();
     let withSummariesCount = 0;
+    let waiting = 0;
+    let upToDate = 0;
     const of = conversationPaths.length;
     for (let i = 0; i < of; i++) {
-      const summaryPath = conversationPaths[i].archive_path.replace('.jsonl', '-summary.txt');
-      if (hasRealSummary(summaryPath)) {
-        withSummariesCount++;
-      }
+      const file = conversationPaths[i].archive_path;
+      const summarized = hasRealSummary(file.replace('.jsonl', '-summary.txt'));
+      if (summarized) withSummariesCount++;
+      const skipped = excluded.has(path.relative(archiveDir, file).split(path.sep)[0]);
+      const progress = skipped ? 'settled' : summaryProgress(file);
+      if (progress === 'waiting') waiting++;
+      else if (progress === 'settled' && summarized) upToDate++;
       if (options.onProgress && (i % 500 === 0 || i === of - 1)) options.onProgress(i + 1, of);
     }
 
@@ -177,6 +193,8 @@ export async function getIndexStats(dbPath?: string, options: IndexStatsOptions 
       totalConversations: conversationPaths.length,
       conversationsWithSummaries: withSummariesCount,
       conversationsWithoutSummaries: conversationPaths.length - withSummariesCount,
+      conversationsWaiting: waiting,
+      conversationsUpToDate: upToDate,
       totalExchanges: totalExchanges.count,
       dateRange: dateRange?.earliest ? {
         earliest: dateRange.earliest,
@@ -233,6 +251,8 @@ export function renderStats(ui: Ui, stats: IndexStats): void {
   }
   ui.field('Without summaries', without);
   ui.sub('captions on search results; search works without them');
+  ui.field('Waiting for a sync', num(stats.conversationsWaiting));
+  ui.sub('new, or changed since their summary; the others need none or failed');
   if (stats.summaryIndex) ui.field('Summary index', formatSummaryIndex(stats.summaryIndex));
 
   const stale = stats.staleEmbeddings ?? 0;

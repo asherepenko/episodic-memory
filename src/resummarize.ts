@@ -217,7 +217,7 @@ export async function resummarize(options: ResummarizeOptions): Promise<Resummar
             const reason = whyKeepOld(fs.readFileSync(summaryPathFor(file), 'utf-8'), summary);
             if (reason) report.kept.push({ file, reason });
             else ready.push({ file, summary });
-            // An outage can come back as plain text, which only shows as a missing block.
+            // A reply in the wrong shape only shows as a missing block.
             if (parseSummary(summary).corrections === null) unusableInARow++;
             else {
               unusableInARow = 0;

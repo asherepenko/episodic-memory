@@ -33,6 +33,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { removeNpmBinShims } from './strip-npm-bin.mjs';
+import { removeUnusedRuntimes } from './strip-unused-runtimes.mjs';
 
 const require = createRequire(import.meta.url);
 const isWindows = process.platform === 'win32';
@@ -74,6 +75,13 @@ function rebuild(extraArgs) {
 // including the fast path below.
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
 removeNpmBinShims(pluginRoot);
+
+// Libraries for other systems, and the browser one: never loaded here.
+try {
+  removeUnusedRuntimes(pluginRoot);
+} catch (err) {
+  console.error(`episodic-memory: kept unused runtimes (${err.message})`);
+}
 
 // Drop the Agent SDK's 340 MB copy of Claude Code when the user's own `claude`
 // can do the job. Loaded dynamically: dist/ may be missing in a partial install.

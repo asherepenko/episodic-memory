@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { ConversationExchange } from '../src/types.js';
-import { NoClaudeError, summarizeConversation } from '../src/summarizer.js';
+import { ClaudeUnavailableError, extractSummary, summarizeConversation } from '../src/summarizer.js';
 import { suppressConsole } from './test-utils.js';
 
 const exchanges = [{
@@ -46,8 +46,21 @@ describe.skipIf(process.platform === 'win32')('summaries without claude', () => 
     expect(await summarizeConversation(fromCodex, { hasClaude: false })).toBe('Written by Codex.');
   });
 
-  it('fail with NoClaudeError when only claude could write them', async () => {
-    await expect(summarizeConversation(exchanges, { hasClaude: false })).rejects.toThrow(NoClaudeError);
-    await expect(summarizeConversation(fromCodex, { hasClaude: false })).rejects.toThrow(NoClaudeError);
+  it('fail with ClaudeUnavailableError when only claude could write them', async () => {
+    await expect(summarizeConversation(exchanges, { hasClaude: false })).rejects.toThrow(ClaudeUnavailableError);
+    await expect(summarizeConversation(fromCodex, { hasClaude: false })).rejects.toThrow(ClaudeUnavailableError);
+  });
+});
+
+// Claude Code hands an error back as ordinary reply text. Saved as a summary, it
+// marks the conversation done and nothing ever tries again.
+describe('a reply that is not a summary', () => {
+  it.each(['Prompt is too long', "You've hit your limit", "I can't produce that synthesis as requested.", '{"outcome":"allow"}'])(
+    'is an error: %s', text => {
+      expect(() => extractSummary(text)).toThrow(text.slice(0, 20));
+    });
+
+  it('does not reject a summary that quotes such an error', () => {
+    expect(extractSummary("<summary>Fixed \"You've hit your limit\" being saved.</summary>")).toContain('being saved');
   });
 });

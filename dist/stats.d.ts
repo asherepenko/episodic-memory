@@ -4,6 +4,10 @@ export interface IndexStats {
     totalConversations: number;
     conversationsWithSummaries: number;
     conversationsWithoutSummaries: number;
+    /** A sync will still summarize these: new ones, and ones that grew since their summary. */
+    conversationsWaiting: number;
+    /** Have a summary of everything in them so far. */
+    conversationsUpToDate: number;
     totalExchanges: number;
     dateRange?: {
         earliest: string;

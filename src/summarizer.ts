@@ -2,10 +2,11 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { ConversationExchange } from './types.js';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Query, SDKAssistantMessageError, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { log } from './logger.js';
 import { claudeExecutable } from './claude-binary.js';
+import type { SummaryParts } from './summary-parts.js';
 import { runCodexSummary, buildCodexSummaryPrompt } from './codex-summarizer.js';
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -19,15 +20,38 @@ function claudePath(): string | null | undefined {
 }
 
 /**
- * There is no `claude` to write this summary with. Nothing is wrong with the
- * conversation, so callers must not count it as a failed attempt: enough of
- * those skip a conversation for good.
+ * Claude cannot write any summary right now: none installed, a usage limit, no
+ * login. Nothing is wrong with the conversation, so callers must not count it
+ * as a failed attempt: enough of those skip a conversation for good.
  */
-export class NoClaudeError extends Error {
-  constructor() {
-    super('no Claude Code found; a later sync will retry');
-    this.name = 'NoClaudeError';
+export class ClaudeUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`${reason}; a later sync will retry`);
+    this.name = 'ClaudeUnavailableError';
   }
+}
+
+/**
+ * Claude Code's error types that say nothing about the conversation. The rest,
+ * such as `invalid_request` for a prompt that is too long, are about its text.
+ */
+const UNAVAILABLE: ReadonlySet<SDKAssistantMessageError | undefined> = new Set([
+  'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required', 'cloud_credential_error',
+  'billing_error', 'rate_limit', 'overloaded', 'model_not_found', 'server_error',
+]);
+
+/**
+ * Throws ClaudeUnavailableError when a message of the SDK's stream says that
+ * Claude cannot answer. Returns the reason while Claude Code is still retrying,
+ * for a call that runs out of time before it gives up.
+ */
+function checkAvailable(message: SDKMessage): string | undefined {
+  if (message.type === 'assistant' && UNAVAILABLE.has(message.error)) {
+    const block = message.message.content[0];
+    throw new ClaudeUnavailableError(block?.type === 'text' ? block.text : String(message.error));
+  }
+  // Any type: with no network the retries are `unknown`, and take longer than a call may.
+  return message.type === 'system' && message.subtype === 'api_retry' ? 'Claude did not answer' : undefined;
 }
 
 const DEFAULT_CALL_TIMEOUT_MS = 180_000; // 3 min per Claude SDK call
@@ -137,16 +161,15 @@ export function formatConversationText(exchanges: ConversationExchange[]): strin
   }).join('\n\n---\n\n');
 }
 
+/**
+ * The text inside <summary>. Claude Code returns its errors as ordinary reply
+ * text, and a model may refuse in prose; stored as a summary, either would mark
+ * the conversation done. So a reply without the tag is an error.
+ */
 export function extractSummary(text: string): string {
-  // The SDK can return an API failure as ordinary result text. Storing that as
-  // a summary would mark the conversation done.
-  if (/^\s*API Error(:| \()/.test(text)) throw new Error(text.trim().split('\n')[0].slice(0, 300));
   const match = text.match(/<summary>(.*?)<\/summary>/s);
-  if (match) {
-    return match[1].trim();
-  }
-  // Fallback if no tags found
-  return text.trim();
+  if (match) return match[1].trim();
+  throw new Error(text.trim().split('\n')[0].slice(0, 300) || 'empty reply');
 }
 
 const SUMMARIZER_SYSTEM_PROMPT =
@@ -170,6 +193,7 @@ async function callClaude(prompt: string, sessionId?: string, useFallback = fals
     abortController.abort();
   }, timeoutMs);
 
+  let retrying: string | undefined;
   try {
     const iterator = query({
       prompt,
@@ -203,6 +227,7 @@ async function callClaude(prompt: string, sessionId?: string, useFallback = fals
     });
 
     for await (const message of iterator) {
+      retrying = checkAvailable(message);
       if (message && typeof message === 'object' && 'type' in message && message.type === 'result') {
         // Throw only on a real error subtype — otherwise we'd return
         // `message.result` (undefined) and the resume-failure fallback never
@@ -231,6 +256,7 @@ async function callClaude(prompt: string, sessionId?: string, useFallback = fals
     return '';
   } catch (error) {
     if (abortController.signal.aborted) {
+      if (retrying) throw new ClaudeUnavailableError(retrying);
       throw new SummarizerTimeoutError(timeoutMs);
     }
     throw error;
@@ -574,6 +600,7 @@ class HierarchicalSession {
     this.push(prompt);
     this.turnsSent++;
 
+    let retrying: string | undefined;
     try {
       while (true) {
         const { value, done } = await this.q.next();
@@ -581,6 +608,7 @@ class HierarchicalSession {
           throw new Error('HierarchicalSession ended unexpectedly');
         }
         const m = value as SDKMessage;
+        retrying = checkAvailable(m);
         if (m && (m as any).type === 'result') {
           // Surface real error subtypes (e.g. failed resume) instead of
           // returning an undefined result (#93). A success result with
@@ -602,6 +630,7 @@ class HierarchicalSession {
       }
     } catch (error) {
       if (this.abortController.signal.aborted) {
+        if (retrying) throw new ClaudeUnavailableError(retrying);
         throw new SummarizerTimeoutError(timeoutMs);
       }
       throw error;
@@ -647,10 +676,8 @@ export interface SummarizeOptions {
   requireSynthesis?: boolean;
   /** Default: looked up once per process. */
   hasClaude?: boolean;
-  /** Pre-existing chunk summaries (resumption from a previous run). */
-  initialChunkSummaries?: string[];
-  /** Called after each chunk completes; caller persists. */
-  onChunkComplete?: (chunkSummaries: string[], totalChunks: number, totalExchanges: number) => void;
+  /** Part summaries of a long conversation to reuse and add to. */
+  parts?: SummaryParts;
 }
 
 export async function summarizeConversation(
@@ -681,7 +708,7 @@ export async function summarizeConversation(
   }
 
   // Everything below runs `claude`.
-  if (!(opts.hasClaude ?? claudePath() !== null)) throw new NoClaudeError();
+  if (!(opts.hasClaude ?? claudePath() !== null)) throw new ClaudeUnavailableError('Claude Code is not available');
 
   const tier = pickTier(exchanges);
   log.debug(`tier=${tier} exchanges=${exchanges.length}`);
@@ -729,19 +756,21 @@ export async function summarizeConversation(
   const chunks = chunkExchanges(exchanges, CHUNK_SIZE);
   log.info(`  Split into ${chunks.length} chunks`);
 
-  // Discard cached chunks that exceed current chunk count — chunkSize change or
-  // shrunk conversation invalidates resumption.
-  const initial = opts.initialChunkSummaries ?? [];
-  const chunkSummaries: string[] = initial.length <= chunks.length ? [...initial] : [];
-  if (chunkSummaries.length > 0) {
-    log.info(`  Resuming from partial state: ${chunkSummaries.length}/${chunks.length} chunks already done`);
-  }
+  const chunkSummaries: string[] = [];
+  const model = process.env.EPISODIC_MEMORY_API_MODEL || 'haiku';
 
   // Reuse one CLI subprocess for all chunks + synthesis (#1).
   const session = new HierarchicalSession({ sessionId, cwd });
   try {
-    for (let i = chunkSummaries.length; i < chunks.length; i++) {
+    for (let i = 0; i < chunks.length; i++) {
       const chunkText = formatConversationText(chunks[i]);
+      // Without the part numbers, which change as the conversation grows.
+      const partKey = `${model}\n${buildChunkPrompt(chunkText, 0, 0)}`;
+      const saved = opts.parts?.get(partKey);
+      if (saved !== undefined) {
+        chunkSummaries.push(saved);
+        continue;
+      }
       const prompt = buildChunkPrompt(chunkText, i + 1, chunks.length);
 
       try {
@@ -749,14 +778,10 @@ export async function summarizeConversation(
         const extracted = extractSummary(summary);
         chunkSummaries.push(extracted);
         log.info(`  Chunk ${i + 1}/${chunks.length}: ${extracted.split(/\s+/).length} words`);
-        opts.onChunkComplete?.(chunkSummaries, chunks.length, exchanges.length);
+        opts.parts?.set(partKey, extracted);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         log.warn(`  Chunk ${i + 1} failed: ${msg}`);
-        // Persist what we have so a retry can pick up after this index.
-        if (chunkSummaries.length > 0) {
-          opts.onChunkComplete?.(chunkSummaries, chunks.length, exchanges.length);
-        }
         // Re-throw so caller (sync.ts) marks file as failed and retry-state ticks.
         throw error;
       }
@@ -774,10 +799,10 @@ export async function summarizeConversation(
       const result = await session.send(synthesisPrompt);
       return extractSummary(result);
     } catch (error) {
-      if (opts.requireSynthesis) throw error;
+      // The parts are saved, so a later sync only has the synthesis left to do.
+      if (opts.requireSynthesis || error instanceof ClaudeUnavailableError) throw error;
       const msg = error instanceof Error ? error.message : String(error);
       log.warn(`  Synthesis failed (${msg}), using chunk summaries`);
-      // Keep partial — synthesis can be retried next run from cached chunks.
       return chunkSummaries.join(' ');
     }
   } finally {

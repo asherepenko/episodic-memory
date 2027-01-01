@@ -6,6 +6,8 @@ const EMPTY_STATS: IndexStats = {
   totalConversations: 0,
   conversationsWithSummaries: 0,
   conversationsWithoutSummaries: 0,
+  conversationsWaiting: 0,
+  conversationsUpToDate: 0,
   totalExchanges: 0,
   projectCount: 0,
 };
@@ -62,14 +64,16 @@ describe('buildStatusReport', () => {
         totalConversations: 100,
         conversationsWithSummaries: 84,
         conversationsWithoutSummaries: 16,
+        conversationsWaiting: 3,
+        conversationsUpToDate: 84,
         totalExchanges: 5000,
         dateRange: { earliest: '2025-01-01T12:00:00Z', latest: '2026-06-30T12:00:00Z' },
       },
     }));
     expect(r.text).toContain(' Index       100 conversations · 5,000 exchanges\n');
     expect(r.text).toContain('             Jan 1, 2025 → Jun 30, 2026 · synced 1h ago\n');
-    expect(r.text).toContain(' Summaries   ' + '━'.repeat(18) + '─'.repeat(4) + ' 84%\n');
-    expect(r.text).toContain('             84 done · 16 pending · 2 failed\n');
+    expect(r.text).toContain(' Summaries   ' + '━'.repeat(21) + '─' + ' 94%\n');
+    expect(r.text).toContain('             84 done · 3 waiting · 11 not needed · 2 failed\n');
   });
 
   it('keeps a space between the summary index label and its counts', () => {

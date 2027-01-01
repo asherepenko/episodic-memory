@@ -6,6 +6,7 @@ import {
   openConversationSyncStateStore,
   openMemoryConversationSyncStateStore,
   sidecarPathFor,
+  isCompleteBySize,
   isRetriable,
   MAX_ATTEMPTS,
   type ConversationSyncStateStore,
@@ -686,3 +687,25 @@ for (const adapter of adapters) {
     });
   });
 }
+
+// Nearly every sidecar says complete, and sync and status go through all of
+// them, so those are recognized by size without being opened.
+describe('isCompleteBySize', () => {
+  it('takes a saved complete state, and no other state', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const store = openConversationSyncStateStore();
+    expect(isCompleteBySize(jsonl)).toBe(false);
+    store.save(jsonl, { kind: 'complete', lastUpdated: at });
+    expect(isCompleteBySize(jsonl)).toBe(true);
+    const others: SyncState[] = [
+      { kind: 'pending' },
+      { kind: 'stale', lastUpdated: at },
+      { kind: 'inProgress', chunkSummaries: [], totalChunks: 0, totalExchanges: 0, lastUpdated: at },
+      { kind: 'poison', attempts: 1, lastError: '', lastAttempt: at },
+    ];
+    for (const state of others) {
+      store.save(jsonl, state);
+      expect(isCompleteBySize(jsonl), state.kind).toBe(false);
+    }
+  });
+});

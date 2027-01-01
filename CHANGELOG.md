@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.20.0] - 2027-01-01
+
+### Changed
+- **Open chats cost far fewer Claude calls.** A chat of more than 15 messages is summarized in parts, and every sync used to redo all of them when the chat grew. Finished parts are now kept beside the transcript, and only new ones are sent. In one month of real use, 86% of the part requests were repeats.
+- **Sync and `status` start much faster on a large archive.** Both opened the small state file of every conversation. With 30,000 conversations on a USB drive, a sync that writes no summaries now takes about 5 seconds (it took 33 to 75), and `status` 2 to 5 once the drive has the files cached (it took 13).
+- **`status` and `stats` show how many summaries are really waiting.** They used to call every conversation without a summary pending, including the ones that will never get one. Chats that grew since their summary now count as waiting too.
+- **Installs are about 300 MB smaller.** Libraries for other operating systems and for browsers are deleted after install.
+
+### Fixed
+- **An error message is no longer saved as a summary.** "You've hit your limit", "Prompt is too long" and refusals were stored as if they were the summary, so the conversation was never tried again.
+- **Hitting a usage limit, being logged out or offline no longer counts against a conversation.** Three such syncs used to skip it for good. A sync also stops asking Claude after three such errors in a row, instead of trying every conversation.
+- **`index --rebuild` writes the summaries it deleted again.** The conversations stayed marked as summarized, so no later sync did it.
+
 ## [1.19.0] - 2027-01-01
 
 ### Changed

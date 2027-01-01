@@ -3,7 +3,7 @@ import { getDbPath } from './paths.js';
 import { getSyncLogPath } from './logging.js';
 import { getIndexStats } from './stats.js';
 import { isNativeBindingError } from './native-binding.js';
-import { countSyncStates } from './sync/index.js';
+import { openConversationSyncStateStore } from './sync/index.js';
 import { renderStatus } from './status.js';
 import { createUi } from './cli-ui.js';
 const args = process.argv.slice(2);
@@ -21,6 +21,8 @@ const EMPTY_STATS = {
     totalConversations: 0,
     conversationsWithSummaries: 0,
     conversationsWithoutSummaries: 0,
+    conversationsUpToDate: 0,
+    conversationsWaiting: 0,
     totalExchanges: 0,
     projectCount: 0,
 };
@@ -59,7 +61,7 @@ async function gather(progress) {
     let poison = 0;
     progress.update(0, 0, 'reading sync state...');
     try {
-        poison = countSyncStates().poison;
+        poison = openConversationSyncStateStore().countPoison();
     }
     catch {
         // Archive dir may not exist before the first sync.

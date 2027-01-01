@@ -16,6 +16,7 @@ export type SyncStateKind = 'pending' | 'inProgress' | 'complete' | 'stale' | 'p
 export type SyncState = {
     kind: 'pending';
 } | {
+    /** Written by releases before 1.20; parts now live in summary-parts.ts. */
     kind: 'inProgress';
     chunkSummaries: string[];
     totalChunks: number;
@@ -42,30 +43,18 @@ export interface ConversationSyncStateStore {
     countPoison(): number;
 }
 export declare function sidecarPathFor(jsonlPath: string): string;
-export declare function isRetriable(state: SyncState): boolean;
-export interface SyncStateCounts {
-    total: number;
-    complete: number;
-    pending: number;
-    inProgress: number;
-    stale: number;
-    /** attempts >= MAX_ATTEMPTS — permanently skipped until EPISODIC_MEMORY_RETRY_ALL */
-    poison: number;
-    /** failed but still under the retry threshold */
-    poisonRetriable: number;
-    /** most recent successful-activity timestamp across sidecars */
-    newestLastUpdated?: string;
-}
 /**
- * Tally every `.sync.json` sidecar under the archive by kind. Used by the
- * `status`/`stats` surfaces to report permanently-skipped (poison) conversations
- * and overall summary progress without opening the DB. Reads sidecars directly
- * (not via the store's load(), which would apply RETRY_ALL masking and legacy
- * migration); corrupt or wrong-version sidecars are skipped silently.
+ * Whether the sidecar says complete, judged by its size: ISO dates have a fixed
+ * length, so every complete sidecar is equally long, and no other state has
+ * that length. Opening 30,000 of them takes 14s on a USB drive, a stat 0.2s.
  */
-export declare function countSyncStates(opts?: {
-    archiveDir?: string;
-}): SyncStateCounts;
+export declare function isCompleteBySize(jsonlPath: string): boolean;
+export declare function isRetriable(state: SyncState): boolean;
+/**
+ * Whether a sync would still write this conversation's summary, has given it up,
+ * or has nothing left to do. Writes nothing, unlike a store's load().
+ */
+export declare function summaryProgress(jsonlPath: string): 'waiting' | 'failed' | 'settled';
 export declare function openConversationSyncStateStore(opts?: {
     archiveDir?: string;
 }): ConversationSyncStateStore;

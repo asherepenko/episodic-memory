@@ -1,6 +1,6 @@
 import { getIndexStats, renderStats, countPendingIndex } from './stats.js';
 import { createUi, plural } from './cli-ui.js';
-import { countSyncStates } from './sync/index.js';
+import { openConversationSyncStateStore } from './sync/index.js';
 import { getArchiveDir } from './paths.js';
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
@@ -31,7 +31,7 @@ async function main() {
         // Poison count is filesystem-derived (archive sidecars), kept out of
         // getIndexStats so it stays DB-only and isolated under unit tests.
         try {
-            result.poisonConversations = countSyncStates().poison;
+            result.poisonConversations = openConversationSyncStateStore().countPoison();
         }
         catch {
             // archive dir may not exist before the first sync

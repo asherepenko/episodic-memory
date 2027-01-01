@@ -1,11 +1,12 @@
 import { ConversationExchange } from './types.js';
+import type { SummaryParts } from './summary-parts.js';
 /**
- * There is no `claude` to write this summary with. Nothing is wrong with the
- * conversation, so callers must not count it as a failed attempt: enough of
- * those skip a conversation for good.
+ * Claude cannot write any summary right now: none installed, a usage limit, no
+ * login. Nothing is wrong with the conversation, so callers must not count it
+ * as a failed attempt: enough of those skip a conversation for good.
  */
-export declare class NoClaudeError extends Error {
-    constructor();
+export declare class ClaudeUnavailableError extends Error {
+    constructor(reason: string);
 }
 /**
  * Thrown by callClaude when the SDK yields an `is_error: true` result message.
@@ -46,6 +47,11 @@ export declare function getApiEnv(): Record<string, string | undefined> | undefi
  */
 export declare function shouldSkipReentrantSync(): boolean;
 export declare function formatConversationText(exchanges: ConversationExchange[]): string;
+/**
+ * The text inside <summary>. Claude Code returns its errors as ordinary reply
+ * text, and a model may refuse in prose; stored as a summary, either would mark
+ * the conversation done. So a reply without the tag is an error.
+ */
 export declare function extractSummary(text: string): string;
 /**
  * Resolve the model to pass into Codex `thread/fork` for summarization.
@@ -81,9 +87,7 @@ export interface SummarizeOptions {
     requireSynthesis?: boolean;
     /** Default: looked up once per process. */
     hasClaude?: boolean;
-    /** Pre-existing chunk summaries (resumption from a previous run). */
-    initialChunkSummaries?: string[];
-    /** Called after each chunk completes; caller persists. */
-    onChunkComplete?: (chunkSummaries: string[], totalChunks: number, totalExchanges: number) => void;
+    /** Part summaries of a long conversation to reuse and add to. */
+    parts?: SummaryParts;
 }
 export declare function summarizeConversation(exchanges: ConversationExchange[], optsOrSessionId?: string | SummarizeOptions): Promise<string>;

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { getIndexStats, formatStats, countPendingIndex, type IndexStats } from '../src/stats.js';
+import { sidecarPathFor } from '../src/sync/conversation-sync-state.js';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 
@@ -133,11 +134,52 @@ describe('stats command', () => {
     expect(stats.topProjects?.length).toBe(2);
   });
 
+  // Most conversations without a summary will never get one: the summarizer's
+  // own chats, or a transcript that is gone. Calling those pending reads as a
+  // backlog that never shrinks.
+  it('counts as waiting only the conversations a sync would summarize', async () => {
+    const db = new Database(dbPath);
+    db.exec(`CREATE TABLE exchanges (id TEXT PRIMARY KEY, project TEXT, timestamp TEXT, user_message TEXT,
+      assistant_message TEXT, archive_path TEXT NOT NULL, line_start INTEGER, line_end INTEGER)`);
+    const now = '2026-10-01T12:00:00Z';
+    const add = (name: string, state?: object) => {
+      const file = join(testDir, `${name}.jsonl`);
+      db.prepare('INSERT INTO exchanges (id, project, timestamp, archive_path) VALUES (?, ?, ?, ?)').run(name, 'p', now, file);
+      if (name !== 'gone') writeFileSync(file, '{}\n');
+      if (state) writeFileSync(sidecarPathFor(file), JSON.stringify({ version: 2, lastUpdated: now, ...state }));
+    };
+    add('done', { kind: 'complete' });
+    writeFileSync(join(testDir, 'done-summary.txt'), 'a summary');
+    add('new');
+    add('failed-once', { kind: 'poison', attempts: 1, lastError: 'x', lastAttempt: now });
+    add('given-up', { kind: 'poison', attempts: 3, lastError: 'x', lastAttempt: now });
+    add('own-chat', { kind: 'complete' });
+    add('gone');
+    // Summarized, then the chat went on: the next sync writes its summary again.
+    add('grown', { kind: 'stale' });
+    writeFileSync(join(testDir, 'grown-summary.txt'), 'an older summary');
+    add('grown-given-up', { kind: 'poison', attempts: 3, lastError: 'x', lastAttempt: now });
+    writeFileSync(join(testDir, 'grown-given-up-summary.txt'), 'an older summary');
+    // Summarized before sidecars existed.
+    add('legacy');
+    writeFileSync(join(testDir, 'legacy-summary.txt'), 'a summary');
+    db.close();
+
+    const stats = await getIndexStats(dbPath);
+
+    expect(stats.conversationsWithoutSummaries).toBe(5);
+    expect(stats.conversationsWaiting).toBe(3);
+    expect(stats.conversationsUpToDate).toBe(2);
+    expect(formatStats(stats)).toMatch(/Waiting for a sync +3\n/);
+  });
+
   describe('formatStats health lines', () => {
     const base: IndexStats = {
       totalConversations: 10,
       conversationsWithSummaries: 10,
       conversationsWithoutSummaries: 0,
+      conversationsWaiting: 0,
+      conversationsUpToDate: 10,
       totalExchanges: 50,
       projectCount: 1,
     };

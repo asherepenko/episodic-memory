@@ -109,7 +109,7 @@ async function verify(mode) {
 async function rebuild() {
     const dbPath = getDbPath();
     const archiveDir = getArchiveDir();
-    ui.row('warn', 'Rebuild', 'deletes the search index and every summary, then re-indexes the archive');
+    ui.row('warn', 'Rebuild', 'deletes the search index and every summary, then re-indexes the archive; Claude writes the summaries again');
     ui.sub(tildify(dbPath));
     const confirmed = process.argv.includes('--yes') || await ui.confirm('Delete and rebuild?');
     if (!confirmed) {
@@ -128,6 +128,8 @@ async function rebuild() {
             const projectPath = path.join(archiveDir, projectEntry.name);
             for (const summary of fs.readdirSync(projectPath).filter(f => f.endsWith('-summary.txt'))) {
                 fs.unlinkSync(path.join(projectPath, summary));
+                // Else its state still says summarized, and no sync writes a new one.
+                fs.rmSync(path.join(projectPath, summary.replace('-summary.txt', '.sync.json')), { force: true });
                 summaries++;
             }
         }

@@ -28,6 +28,8 @@ describe('episodic-memory index --summaries (real argv)', () => {
         EPISODIC_MEMORY_CONFIG_DIR: dir,
         EPISODIC_MEMORY_DB_PATH: path.join(dir, 'db.sqlite'),
         TEST_ARCHIVE_DIR: path.join(dir, 'archive'),
+        CLAUDE_CONFIG_DIR: path.join(dir, 'claude'),
+        CODEX_HOME: path.join(dir, 'codex'),
       },
     });
   }
@@ -38,6 +40,17 @@ describe('episodic-memory index --summaries (real argv)', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('summaries:');
   }, 130_000);
+
+  it('rebuild leaves the conversations whose summary it deletes ready for a new one', () => {
+    const project = path.join(dir, 'archive', 'proj');
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, 'c.jsonl'), '');
+    fs.writeFileSync(path.join(project, 'c-summary.txt'), 'a summary');
+    fs.writeFileSync(path.join(project, 'c.sync.json'), '{"version":2,"kind":"complete","lastUpdated":"2026-12-01T00:00:00.000Z"}');
+    const r = run('--rebuild', '--yes', '--no-summaries');
+    expect(r.stdout).toContain('1 summary');
+    expect(fs.readdirSync(project)).toEqual(['c.jsonl']);
+  });
 
   it('refuses to combine --summaries with another flag', () => {
     const result = run('--cleanup', '--summaries');

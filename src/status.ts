@@ -61,10 +61,16 @@ export function renderStatus(ui: Ui, input: StatusInput): boolean {
     field('Index', `${plural(stats.totalConversations, 'conversation')} · ${plural(stats.totalExchanges, 'exchange')}`);
     more([stats.dateRange ? formatDateRange(stats.dateRange.earliest, stats.dateRange.latest) : undefined, synced].filter(Boolean).join(' · '));
 
-    const done = stats.conversationsWithSummaries;
-    const pct = Math.floor((done / stats.totalConversations) * 100);
-    field('Summaries', `${ui.paint('green', formatBar(done, stats.totalConversations))} ${pct}%`);
-    const parts = [`${num(done)} done`, `${num(stats.conversationsWithoutSummaries)} pending`];
+    const done = stats.conversationsUpToDate;
+    // Conversations that will never get a summary (the summarizer's own chats,
+    // transcripts that are gone) are left out of the bar, so it can reach 100%.
+    const waiting = stats.conversationsWaiting;
+    const wanted = done + waiting + input.poison;
+    const pct = wanted === 0 ? 100 : Math.floor((done / wanted) * 100);
+    field('Summaries', `${ui.paint('green', formatBar(done, wanted))} ${pct}%`);
+    const notNeeded = Math.max(0, stats.totalConversations - wanted);
+    const parts = [`${num(done)} done`, `${num(waiting)} waiting`];
+    if (notNeeded > 0) parts.push(`${num(notNeeded)} not needed`);
     if (input.poison > 0) parts.push(ui.paint('yellow', `${num(input.poison)} failed`));
     more(parts.join(' · '));
   }

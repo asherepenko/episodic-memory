@@ -3303,8 +3303,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path9) {
-      let input2 = path9;
+    function removeDotSegments(path10) {
+      let input2 = path10;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -3378,11 +3378,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path9) {
-      if (path9 === "" || path9[0] === "/") {
-        return removeDotSegments(path9);
+    function removeDotSegmentsRelative(path10) {
+      if (path10 === "" || path10[0] === "/") {
+        return removeDotSegments(path10);
       }
-      const segments = path9.split("/");
+      const segments = path10.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -3745,8 +3745,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path9 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path9 && path9 !== "/" ? path9 : void 0;
+        const path10 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path10 && path10 !== "/" ? path10 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -3912,7 +3912,7 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse3(serialize2(uri, options), options);
       }
       return uri;
     }
@@ -3950,13 +3950,13 @@ var require_fast_uri = __commonJS({
         throw new Error(resolved.error);
       }
       schemelessOptions.skipEscape = true;
-      return serialize(resolved, schemelessOptions);
+      return serialize2(resolved, schemelessOptions);
     }
     function resolveComponent(base, relative, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative = parse3(serialize(relative, options), options);
+        base = parse3(serialize2(base, options), options);
+        relative = parse3(serialize2(relative, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative.scheme) {
@@ -4011,7 +4011,7 @@ var require_fast_uri = __commonJS({
       const normalizedB = normalizeComparableURI(uriB, options);
       return normalizedA !== void 0 && normalizedB !== void 0 && normalizedA === normalizedB;
     }
-    function serialize(cmpts, opts) {
+    function serialize2(cmpts, opts) {
       const component = {
         host: cmpts.host,
         scheme: cmpts.scheme,
@@ -4283,7 +4283,7 @@ var require_fast_uri = __commonJS({
     function normalizeStringWithStatus(uri, opts) {
       const { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme } = parseWithStatus(uri, opts);
       return {
-        normalized: malformedAuthorityOrPort || malformedPercentEncoding || malformedSchemeSpecific || malformedHost || malformedScheme ? uri : serialize(parsed, opts),
+        normalized: malformedAuthorityOrPort || malformedPercentEncoding || malformedSchemeSpecific || malformedHost || malformedScheme ? uri : serialize2(parsed, opts),
         malformedAuthorityOrPort,
         malformedPercentEncoding,
         malformedSchemeSpecific,
@@ -4297,7 +4297,7 @@ var require_fast_uri = __commonJS({
       }
       let value;
       try {
-        value = typeof uri === "string" ? uri : serialize(uri, opts);
+        value = typeof uri === "string" ? uri : serialize2(uri, opts);
       } catch {
         return void 0;
       }
@@ -4310,7 +4310,7 @@ var require_fast_uri = __commonJS({
       resolve,
       resolveComponent,
       equal,
-      serialize,
+      serialize: serialize2,
       parse: parse3
     };
     module.exports = fastUri;
@@ -7310,12 +7310,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs8, exportName) {
+    function addFormats(ajv, list, fs9, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs8[f]);
+        ajv.addFormat(f, fs9[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -8526,7 +8526,7 @@ var VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    VERSION = "1.19.0";
+    VERSION = "1.20.0";
   }
 });
 
@@ -8549,6 +8549,305 @@ var init_summary_sentinel = __esm({
   }
 });
 
+// src/sync/conversation-sync-state.ts
+var conversation_sync_state_exports = {};
+__export(conversation_sync_state_exports, {
+  MAX_ATTEMPTS: () => MAX_ATTEMPTS,
+  isCompleteBySize: () => isCompleteBySize,
+  isRetriable: () => isRetriable,
+  openConversationSyncStateStore: () => openConversationSyncStateStore,
+  openMemoryConversationSyncStateStore: () => openMemoryConversationSyncStateStore,
+  sidecarPathFor: () => sidecarPathFor,
+  summaryProgress: () => summaryProgress
+});
+import fs5 from "fs";
+import path6 from "path";
+function sidecarPathFor(jsonlPath) {
+  return jsonlPath.replace(/\.jsonl$/, ".sync.json");
+}
+function buildPoisonState(current, error62) {
+  const prevAttempts = current.kind === "poison" ? current.attempts : 0;
+  return {
+    kind: "poison",
+    attempts: prevAttempts + 1,
+    lastError: error62,
+    lastAttempt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function legacyPartialPathFor(jsonlPath) {
+  return jsonlPath.replace(/\.jsonl$/, "-summary.partial.json");
+}
+function legacySummaryPathFor(jsonlPath) {
+  return jsonlPath.replace(/\.jsonl$/, "-summary.txt");
+}
+function isKnownKind(kind) {
+  return kind === "pending" || kind === "inProgress" || kind === "complete" || kind === "stale" || kind === "poison";
+}
+function readSidecar(jsonlPath) {
+  let raw;
+  try {
+    raw = fs5.readFileSync(sidecarPathFor(jsonlPath), "utf-8");
+  } catch {
+    return { kind: "missing" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "invalid" };
+  }
+  if (!parsed || typeof parsed !== "object") return { kind: "invalid" };
+  const obj = parsed;
+  if (obj.version !== SCHEMA_VERSION) return { kind: "invalid" };
+  if (!isKnownKind(obj.kind)) return { kind: "invalid" };
+  switch (obj.kind) {
+    case "pending":
+      return { kind: "valid", state: { kind: "pending" } };
+    case "inProgress":
+      if (!Array.isArray(obj.chunkSummaries) || typeof obj.totalChunks !== "number" || typeof obj.totalExchanges !== "number" || typeof obj.lastUpdated !== "string") return { kind: "invalid" };
+      return {
+        kind: "valid",
+        state: {
+          kind: "inProgress",
+          chunkSummaries: obj.chunkSummaries,
+          totalChunks: obj.totalChunks,
+          totalExchanges: obj.totalExchanges,
+          lastUpdated: obj.lastUpdated
+        }
+      };
+    case "complete":
+      if (typeof obj.lastUpdated !== "string") return { kind: "invalid" };
+      return { kind: "valid", state: { kind: "complete", lastUpdated: obj.lastUpdated } };
+    case "stale":
+      if (typeof obj.lastUpdated !== "string") return { kind: "invalid" };
+      return { kind: "valid", state: { kind: "stale", lastUpdated: obj.lastUpdated } };
+    case "poison":
+      if (typeof obj.attempts !== "number" || typeof obj.lastError !== "string" || typeof obj.lastAttempt !== "string") return { kind: "invalid" };
+      return {
+        kind: "valid",
+        state: {
+          kind: "poison",
+          attempts: obj.attempts,
+          lastError: obj.lastError,
+          lastAttempt: obj.lastAttempt
+        }
+      };
+  }
+}
+function isCompleteBySize(jsonlPath) {
+  return fs5.statSync(sidecarPathFor(jsonlPath), { throwIfNoEntry: false })?.size === COMPLETE_SIZE;
+}
+function writeSidecar(jsonlPath, state) {
+  const sidecar = sidecarPathFor(jsonlPath);
+  try {
+    const tmp = sidecar + ".tmp";
+    fs5.writeFileSync(tmp, serialize(state), "utf-8");
+    fs5.renameSync(tmp, sidecar);
+  } catch {
+  }
+}
+function readLegacyGlobalFailure(jsonlPath) {
+  try {
+    const raw = fs5.readFileSync(path6.join(getIndexDir(), STATE_FILE), "utf-8");
+    const parsed = JSON.parse(raw);
+    const entry = parsed?.failures?.[jsonlPath];
+    if (entry && typeof entry.attempts === "number" && typeof entry.lastError === "string" && typeof entry.lastAttempt === "string") {
+      return entry;
+    }
+  } catch {
+  }
+  return null;
+}
+function readLegacyPartial(jsonlPath) {
+  let raw;
+  try {
+    raw = fs5.readFileSync(legacyPartialPathFor(jsonlPath), "utf-8");
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.version === LEGACY_PARTIAL_VERSION && Array.isArray(parsed.chunkSummaries) && typeof parsed.totalChunks === "number" && typeof parsed.totalExchanges === "number" && typeof parsed.lastUpdated === "string") {
+      return {
+        kind: "inProgress",
+        chunkSummaries: parsed.chunkSummaries,
+        totalChunks: parsed.totalChunks,
+        totalExchanges: parsed.totalExchanges,
+        lastUpdated: parsed.lastUpdated
+      };
+    }
+  } catch {
+  }
+  return null;
+}
+function readLegacySummary(jsonlPath) {
+  let summaryStat;
+  try {
+    summaryStat = fs5.lstatSync(legacySummaryPathFor(jsonlPath));
+  } catch {
+    return null;
+  }
+  let jsonlStat = null;
+  try {
+    jsonlStat = fs5.lstatSync(jsonlPath);
+  } catch {
+    jsonlStat = null;
+  }
+  const lastUpdated = summaryStat.mtime.toISOString();
+  if (jsonlStat && jsonlStat.mtime.getTime() > summaryStat.mtime.getTime()) {
+    return { kind: "stale", lastUpdated };
+  }
+  return { kind: "complete", lastUpdated };
+}
+function readLegacyState(jsonlPath) {
+  const failure2 = readLegacyGlobalFailure(jsonlPath);
+  return readLegacyPartial(jsonlPath) ?? (failure2 && { kind: "poison", attempts: failure2.attempts, lastError: failure2.lastError, lastAttempt: failure2.lastAttempt }) ?? readLegacySummary(jsonlPath);
+}
+function migrate(jsonlPath, retryAll) {
+  const legacy = readLegacyState(jsonlPath);
+  if (!legacy || retryAll && legacy.kind === "poison") return { kind: "pending" };
+  writeSidecar(jsonlPath, legacy);
+  return legacy;
+}
+function isRetriable(state) {
+  return state.kind !== "poison" || state.attempts < MAX_ATTEMPTS;
+}
+function summaryProgress(jsonlPath) {
+  if (isCompleteBySize(jsonlPath) || !fs5.existsSync(jsonlPath)) return "settled";
+  const sidecar = readSidecar(jsonlPath);
+  const state = sidecar.kind === "valid" ? sidecar.state : sidecar.kind === "missing" ? readLegacyState(jsonlPath) : null;
+  if (state?.kind === "complete") return "settled";
+  return !state || isRetriable(state) ? "waiting" : "failed";
+}
+function walkSidecars(dir, out) {
+  let entries;
+  try {
+    entries = fs5.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path6.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkSidecars(full, out);
+    } else if (entry.isFile() && entry.name.endsWith(".sync.json")) {
+      out.push(full);
+    }
+  }
+}
+function openConversationSyncStateStore(opts) {
+  const archiveDir = opts?.archiveDir ?? getArchiveDir();
+  const load2 = (jsonlPath) => {
+    const retryAll = !!process.env.EPISODIC_MEMORY_RETRY_ALL;
+    const result = readSidecar(jsonlPath);
+    if (result.kind === "valid") {
+      if (retryAll && result.state.kind === "poison") return { kind: "pending" };
+      return result.state;
+    }
+    if (result.kind === "invalid") return { kind: "pending" };
+    return migrate(jsonlPath, retryAll);
+  };
+  const save = (jsonlPath, next) => {
+    writeSidecar(jsonlPath, next);
+  };
+  const recordFailure = (jsonlPath, error62) => {
+    const next = buildPoisonState(load2(jsonlPath), error62);
+    save(jsonlPath, next);
+    return next;
+  };
+  const clearFailure = (jsonlPath) => {
+    const result = readSidecar(jsonlPath);
+    if (result.kind === "valid" && result.state.kind === "poison") {
+      try {
+        fs5.unlinkSync(sidecarPathFor(jsonlPath));
+      } catch {
+      }
+    }
+  };
+  const markStale = (jsonlPath) => {
+    const current = load2(jsonlPath);
+    if (current.kind === "complete") {
+      const next = { kind: "stale", lastUpdated: (/* @__PURE__ */ new Date()).toISOString() };
+      save(jsonlPath, next);
+      return next;
+    }
+    return current;
+  };
+  const countPoison = () => {
+    const sidecars = [];
+    walkSidecars(archiveDir, sidecars);
+    let count = 0;
+    for (const sc of sidecars) {
+      if (isCompleteBySize(sc.replace(/\.sync\.json$/, ".jsonl"))) continue;
+      try {
+        const parsed = JSON.parse(fs5.readFileSync(sc, "utf-8"));
+        if (parsed?.version === SCHEMA_VERSION && parsed?.kind === "poison" && typeof parsed.attempts === "number" && parsed.attempts >= MAX_ATTEMPTS) {
+          count++;
+        }
+      } catch {
+      }
+    }
+    return count;
+  };
+  return { load: load2, save, recordFailure, clearFailure, markStale, countPoison };
+}
+function openMemoryConversationSyncStateStore() {
+  const map2 = /* @__PURE__ */ new Map();
+  const load2 = (jsonlPath) => {
+    const current = map2.get(jsonlPath) ?? { kind: "pending" };
+    if (process.env.EPISODIC_MEMORY_RETRY_ALL && current.kind === "poison") {
+      return { kind: "pending" };
+    }
+    return current;
+  };
+  const save = (jsonlPath, next) => {
+    map2.set(jsonlPath, next);
+  };
+  const recordFailure = (jsonlPath, error62) => {
+    const next = buildPoisonState(map2.get(jsonlPath) ?? { kind: "pending" }, error62);
+    map2.set(jsonlPath, next);
+    return next;
+  };
+  const clearFailure = (jsonlPath) => {
+    const current = map2.get(jsonlPath);
+    if (current?.kind === "poison") {
+      map2.delete(jsonlPath);
+    }
+  };
+  const markStale = (jsonlPath) => {
+    const current = map2.get(jsonlPath) ?? { kind: "pending" };
+    if (current.kind === "complete") {
+      const next = { kind: "stale", lastUpdated: (/* @__PURE__ */ new Date()).toISOString() };
+      map2.set(jsonlPath, next);
+      return next;
+    }
+    return current;
+  };
+  const countPoison = () => {
+    let count = 0;
+    for (const state of map2.values()) {
+      if (state.kind === "poison" && state.attempts >= MAX_ATTEMPTS) {
+        count++;
+      }
+    }
+    return count;
+  };
+  return { load: load2, save, recordFailure, clearFailure, markStale, countPoison };
+}
+var MAX_ATTEMPTS, SCHEMA_VERSION, LEGACY_PARTIAL_VERSION, STATE_FILE, serialize, COMPLETE_SIZE;
+var init_conversation_sync_state = __esm({
+  "src/sync/conversation-sync-state.ts"() {
+    "use strict";
+    init_paths();
+    MAX_ATTEMPTS = 3;
+    SCHEMA_VERSION = 2;
+    LEGACY_PARTIAL_VERSION = 1;
+    STATE_FILE = "sync-state.json";
+    serialize = (state) => JSON.stringify({ version: SCHEMA_VERSION, ...state }, null, 2);
+    COMPLETE_SIZE = Buffer.byteLength(serialize({ kind: "complete", lastUpdated: (/* @__PURE__ */ new Date(0)).toISOString() }));
+  }
+});
+
 // src/embedding-migration.ts
 var embedding_migration_exports = {};
 __export(embedding_migration_exports, {
@@ -8559,7 +8858,7 @@ __export(embedding_migration_exports, {
   recordReembedded: () => recordReembedded,
   runMigrationBatch: () => runMigrationBatch
 });
-import path6 from "path";
+import path7 from "path";
 function pickStaleBatch(db, limit) {
   return db.prepare(`
     SELECT
@@ -8586,7 +8885,7 @@ function countStale(db) {
   return row.c;
 }
 function getMigrationLockPath(indexDir) {
-  return path6.join(indexDir, ".embedding-migration.lock");
+  return path7.join(indexDir, ".embedding-migration.lock");
 }
 async function runMigrationBatch(db, indexDir, batchSize, embedFn) {
   const remaining = countStale(db);
@@ -8635,8 +8934,8 @@ __export(stats_exports, {
   getIndexStats: () => getIndexStats,
   renderStats: () => renderStats
 });
-import fs5 from "fs";
-import path7 from "path";
+import fs6 from "fs";
+import path8 from "path";
 function countSummaryIndex(db) {
   try {
     const one = (sql) => db.prepare(sql).get().c;
@@ -8655,7 +8954,7 @@ function formatSummaryIndex(c) {
   return `${num(c.indexed)} indexed \xB7 ${num(c.skipped)} skipped \xB7 ${num(c.missingVectors)} missing vectors`;
 }
 function countPendingIndex(archiveDir, dbPath = getDbPath()) {
-  if (!fs5.existsSync(dbPath)) return void 0;
+  if (!fs6.existsSync(dbPath)) return void 0;
   const db = openDatabase(dbPath, { readonly: true });
   let mtimes;
   try {
@@ -8666,17 +8965,17 @@ function countPendingIndex(archiveDir, dbPath = getDbPath()) {
   } finally {
     db.close();
   }
-  if (!fs5.existsSync(archiveDir)) return 0;
+  if (!fs6.existsSync(archiveDir)) return 0;
   const excluded = new Set(getExcludedProjects());
   let pending = 0;
-  for (const entry of fs5.readdirSync(archiveDir, { withFileTypes: true })) {
+  for (const entry of fs6.readdirSync(archiveDir, { withFileTypes: true })) {
     if (!entryIsDirectory(archiveDir, entry) || excluded.has(entry.name)) continue;
-    const projectDir = path7.join(archiveDir, entry.name);
+    const projectDir = path8.join(archiveDir, entry.name);
     for (const rel of findJsonlFiles(projectDir, excluded)) {
-      const file2 = path7.join(projectDir, rel);
+      const file2 = path8.join(projectDir, rel);
       const indexedAt = mtimes.get(file2);
       try {
-        if (indexedAt === void 0 || fs5.statSync(file2).mtimeMs > indexedAt) pending++;
+        if (indexedAt === void 0 || fs6.statSync(file2).mtimeMs > indexedAt) pending++;
       } catch {
       }
     }
@@ -8685,12 +8984,14 @@ function countPendingIndex(archiveDir, dbPath = getDbPath()) {
 }
 async function getIndexStats(dbPath, options = {}) {
   const resolvedDbPath = dbPath || getDbPath();
-  const fs8 = await import("fs");
-  if (!fs8.existsSync(resolvedDbPath)) {
+  const fs9 = await import("fs");
+  if (!fs9.existsSync(resolvedDbPath)) {
     return {
       totalConversations: 0,
       conversationsWithSummaries: 0,
       conversationsWithoutSummaries: 0,
+      conversationsWaiting: 0,
+      conversationsUpToDate: 0,
       totalExchanges: 0,
       projectCount: 0
     };
@@ -8704,19 +9005,29 @@ async function getIndexStats(dbPath, options = {}) {
         totalConversations: 0,
         conversationsWithSummaries: 0,
         conversationsWithoutSummaries: 0,
+        conversationsWaiting: 0,
+        conversationsUpToDate: 0,
         totalExchanges: 0,
         projectCount: 0
       };
     }
     const { hasRealSummary: hasRealSummary2 } = await Promise.resolve().then(() => (init_summary_sentinel(), summary_sentinel_exports));
     const conversationPaths = db.prepare("SELECT DISTINCT archive_path FROM exchanges").all();
+    const { summaryProgress: summaryProgress2 } = await Promise.resolve().then(() => (init_conversation_sync_state(), conversation_sync_state_exports));
+    const excluded = new Set(getExcludedProjects());
+    const archiveDir = getArchiveDir();
     let withSummariesCount = 0;
+    let waiting = 0;
+    let upToDate = 0;
     const of = conversationPaths.length;
     for (let i = 0; i < of; i++) {
-      const summaryPath = conversationPaths[i].archive_path.replace(".jsonl", "-summary.txt");
-      if (hasRealSummary2(summaryPath)) {
-        withSummariesCount++;
-      }
+      const file2 = conversationPaths[i].archive_path;
+      const summarized = hasRealSummary2(file2.replace(".jsonl", "-summary.txt"));
+      if (summarized) withSummariesCount++;
+      const skipped = excluded.has(path8.relative(archiveDir, file2).split(path8.sep)[0]);
+      const progress = skipped ? "settled" : summaryProgress2(file2);
+      if (progress === "waiting") waiting++;
+      else if (progress === "settled" && summarized) upToDate++;
       if (options.onProgress && (i % 500 === 0 || i === of - 1)) options.onProgress(i + 1, of);
     }
     const totalExchanges = db.prepare("SELECT COUNT(*) as count FROM exchanges").get();
@@ -8739,6 +9050,8 @@ async function getIndexStats(dbPath, options = {}) {
       totalConversations: conversationPaths.length,
       conversationsWithSummaries: withSummariesCount,
       conversationsWithoutSummaries: conversationPaths.length - withSummariesCount,
+      conversationsWaiting: waiting,
+      conversationsUpToDate: upToDate,
       totalExchanges: totalExchanges.count,
       dateRange: dateRange?.earliest ? {
         earliest: dateRange.earliest,
@@ -8784,6 +9097,8 @@ function renderStats(ui, stats) {
   }
   ui.field("Without summaries", without);
   ui.sub("captions on search results; search works without them");
+  ui.field("Waiting for a sync", num(stats.conversationsWaiting));
+  ui.sub("new, or changed since their summary; the others need none or failed");
   if (stats.summaryIndex) ui.field("Summary index", formatSummaryIndex(stats.summaryIndex));
   const stale = stats.staleEmbeddings ?? 0;
   const poison = stats.poisonConversations ?? 0;
@@ -9381,10 +9696,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path9) {
-  if (!path9)
+function getElementAtPath(obj, path10) {
+  if (!path10)
     return obj;
-  return path9.reduce((acc, key) => acc?.[key], obj);
+  return path10.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -9724,11 +10039,11 @@ function explicitlyAborted(x2, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path9, issues) {
+function prefixIssues(path10, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path9);
+    iss.path.unshift(path10);
     return iss;
   });
 }
@@ -10190,16 +10505,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path9 = []) => {
+  const processError = (error63, path10 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path10, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
       } else {
-        const fullpath = [...path9, ...issue2.path];
+        const fullpath = [...path10, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -10238,17 +10553,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path9 = []) => {
+  const processError = (error63, path10 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path10, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path10, ...issue2.path]);
       } else {
-        const fullpath = [...path9, ...issue2.path];
+        const fullpath = [...path10, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -10287,8 +10602,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path9 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path9) {
+  const path10 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path10) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -27907,13 +28222,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path9 = ref.slice(1).split("/").filter(Boolean);
-  if (path9.length === 0) {
+  const path10 = ref.slice(1).split("/").filter(Boolean);
+  if (path10.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path9[0] === defsKey) {
-    const key = path9[1] === void 0 ? void 0 : decodeJSONPointerSegment(path9[1]);
+  if (path10[0] === defsKey) {
+    const key = path10[1] === void 0 ? void 0 : decodeJSONPointerSegment(path10[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -32256,7 +32571,7 @@ function rankWithRecency(items, now, weight) {
 }
 
 // src/search.ts
-import fs6 from "fs";
+import fs7 from "fs";
 import readline from "readline";
 var COLLAPSE_FANOUT = 3;
 function normalizeRepo(repo) {
@@ -32463,8 +32778,8 @@ async function searchConversations(query, options = {}) {
     const exchange = exchangeFromRow(row);
     const summaryPath = row.archive_path.replace(".jsonl", "-summary.txt");
     let summary;
-    if (fs6.existsSync(summaryPath)) {
-      summary = fs6.readFileSync(summaryPath, "utf-8").trim();
+    if (fs7.existsSync(summaryPath)) {
+      summary = fs7.readFileSync(summaryPath, "utf-8").trim();
     }
     const tokens = queryTokens(query);
     const exchangeMatches = tokens.some((t) => exchange.assistantMessage.toLowerCase().includes(t) || exchange.userMessage.toLowerCase().includes(t));
@@ -32493,7 +32808,7 @@ async function searchConversations(query, options = {}) {
 }
 async function countLines(filePath) {
   try {
-    const fileStream = fs6.createReadStream(filePath);
+    const fileStream = fs7.createReadStream(filePath);
     const rl = readline.createInterface({
       input: fileStream,
       crlfDelay: Infinity
@@ -32509,7 +32824,7 @@ async function countLines(filePath) {
 }
 function getFileSizeInKB(filePath) {
   try {
-    const stats = fs6.lstatSync(filePath);
+    const stats = fs7.lstatSync(filePath);
     return Math.round(stats.size / 1024 * 10) / 10;
   } catch (error62) {
     return 0;
@@ -34335,8 +34650,8 @@ ${result}
 // src/mcp-server.ts
 init_version();
 init_paths();
-import fs7 from "fs";
-import path8 from "path";
+import fs8 from "fs";
+import path9 from "path";
 var SearchModeEnum = external_exports.enum(["vector", "text", "both"]);
 var ResponseFormatEnum = external_exports.enum(["markdown", "json"]);
 var SearchInputSchema = external_exports.object({
@@ -34535,15 +34850,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === "read") {
       const params = ShowConversationInputSchema.parse(args);
-      const archiveDir = path8.resolve(getArchiveDir());
-      const resolvedPath = path8.resolve(params.path);
-      if (resolvedPath !== archiveDir && !resolvedPath.startsWith(archiveDir + path8.sep)) {
+      const archiveDir = path9.resolve(getArchiveDir());
+      const resolvedPath = path9.resolve(params.path);
+      if (resolvedPath !== archiveDir && !resolvedPath.startsWith(archiveDir + path9.sep)) {
         throw new Error(`Access denied: path is outside the archive directory`);
       }
-      if (!fs7.existsSync(resolvedPath)) {
+      if (!fs8.existsSync(resolvedPath)) {
         throw new Error(`File not found: ${params.path}`);
       }
-      const jsonlContent = fs7.readFileSync(resolvedPath, "utf-8");
+      const jsonlContent = fs8.readFileSync(resolvedPath, "utf-8");
       const markdownContent = formatConversationAsMarkdown(
         jsonlContent,
         params.startLine,

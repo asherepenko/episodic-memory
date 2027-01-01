@@ -4,7 +4,7 @@ import { initDatabase, insertExchange, purgeArchivePath } from './db.js';
 import { copyDistilled } from './archive-distill.js';
 import { parseConversation } from './parser.js';
 import { initEmbeddings, generateExchangeEmbedding } from './embeddings.js';
-import { NoClaudeError, summarizeConversation } from './summarizer.js';
+import { ClaudeUnavailableError, summarizeConversation } from './summarizer.js';
 import { createUi, plural } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
 import { getArchiveDir, getExcludedProjects, getConversationSourceDirs, findJsonlFiles, entryIsDirectory } from './paths.js';
@@ -24,7 +24,7 @@ export function shouldQueueForSummaryState(state) {
 }
 /** Keep a failed summary retryable on a later run (#96), up to the retry limit. */
 function recordSummaryFailure(store, archivePath, error) {
-    if (error instanceof NoClaudeError)
+    if (error instanceof ClaudeUnavailableError)
         return;
     store.recordFailure(archivePath, error instanceof Error ? error.message : String(error));
 }

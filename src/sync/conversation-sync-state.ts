@@ -26,6 +26,7 @@ export type SyncStateKind = 'pending' | 'inProgress' | 'complete' | 'stale' | 'p
 export type SyncState =
   | { kind: 'pending' }
   | {
+      /** Written by releases before 1.20; parts now live in summary-parts.ts. */
       kind: 'inProgress';
       chunkSummaries: string[];
       totalChunks: number;
@@ -153,12 +154,24 @@ function readSidecar(jsonlPath: string): SidecarRead {
   }
 }
 
+const serialize = (state: SyncState) => JSON.stringify({ version: SCHEMA_VERSION, ...state }, null, 2);
+
+const COMPLETE_SIZE = Buffer.byteLength(serialize({ kind: 'complete', lastUpdated: new Date(0).toISOString() }));
+
+/**
+ * Whether the sidecar says complete, judged by its size: ISO dates have a fixed
+ * length, so every complete sidecar is equally long, and no other state has
+ * that length. Opening 30,000 of them takes 14s on a USB drive, a stat 0.2s.
+ */
+export function isCompleteBySize(jsonlPath: string): boolean {
+  return fs.statSync(sidecarPathFor(jsonlPath), { throwIfNoEntry: false })?.size === COMPLETE_SIZE;
+}
+
 function writeSidecar(jsonlPath: string, state: SyncState): void {
   const sidecar = sidecarPathFor(jsonlPath);
-  const body = { version: SCHEMA_VERSION, ...state };
   try {
     const tmp = sidecar + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(body, null, 2), 'utf-8');
+    fs.writeFileSync(tmp, serialize(state), 'utf-8');
     fs.renameSync(tmp, sidecar);
   } catch {
     // losing a sidecar write is non-fatal
@@ -242,91 +255,37 @@ function readLegacySummary(jsonlPath: string): SyncState | null {
   return { kind: 'complete', lastUpdated };
 }
 
+/** What releases before sidecars left behind about a conversation. */
+function readLegacyState(jsonlPath: string): SyncState | null {
+  const failure = readLegacyGlobalFailure(jsonlPath);
+  return readLegacyPartial(jsonlPath)
+    ?? (failure && { kind: 'poison', attempts: failure.attempts, lastError: failure.lastError, lastAttempt: failure.lastAttempt })
+    ?? readLegacySummary(jsonlPath);
+}
+
 function migrate(jsonlPath: string, retryAll: boolean): SyncState {
-  const fromPartial = readLegacyPartial(jsonlPath);
-  if (fromPartial) {
-    writeSidecar(jsonlPath, fromPartial);
-    return fromPartial;
-  }
-  const fromGlobal = readLegacyGlobalFailure(jsonlPath);
-  if (fromGlobal) {
-    // RETRY_ALL skips sidecar write so the legacy global record stays
-    // authoritative for the next run when the env is unset.
-    if (retryAll) return { kind: 'pending' };
-    const poison: SyncState = {
-      kind: 'poison',
-      attempts: fromGlobal.attempts,
-      lastError: fromGlobal.lastError,
-      lastAttempt: fromGlobal.lastAttempt,
-    };
-    writeSidecar(jsonlPath, poison);
-    return poison;
-  }
-  const fromSummary = readLegacySummary(jsonlPath);
-  if (fromSummary) {
-    writeSidecar(jsonlPath, fromSummary);
-    return fromSummary;
-  }
-  return { kind: 'pending' };
+  const legacy = readLegacyState(jsonlPath);
+  // RETRY_ALL skips the sidecar write so the legacy global record stays
+  // authoritative for the next run when the env is unset.
+  if (!legacy || (retryAll && legacy.kind === 'poison')) return { kind: 'pending' };
+  writeSidecar(jsonlPath, legacy);
+  return legacy;
 }
 
 export function isRetriable(state: SyncState): boolean {
   return state.kind !== 'poison' || state.attempts < MAX_ATTEMPTS;
 }
 
-export interface SyncStateCounts {
-  total: number;
-  complete: number;
-  pending: number;
-  inProgress: number;
-  stale: number;
-  /** attempts >= MAX_ATTEMPTS — permanently skipped until EPISODIC_MEMORY_RETRY_ALL */
-  poison: number;
-  /** failed but still under the retry threshold */
-  poisonRetriable: number;
-  /** most recent successful-activity timestamp across sidecars */
-  newestLastUpdated?: string;
-}
-
 /**
- * Tally every `.sync.json` sidecar under the archive by kind. Used by the
- * `status`/`stats` surfaces to report permanently-skipped (poison) conversations
- * and overall summary progress without opening the DB. Reads sidecars directly
- * (not via the store's load(), which would apply RETRY_ALL masking and legacy
- * migration); corrupt or wrong-version sidecars are skipped silently.
+ * Whether a sync would still write this conversation's summary, has given it up,
+ * or has nothing left to do. Writes nothing, unlike a store's load().
  */
-export function countSyncStates(opts?: { archiveDir?: string }): SyncStateCounts {
-  const archiveDir = opts?.archiveDir ?? getArchiveDir();
-  const counts: SyncStateCounts = {
-    total: 0, complete: 0, pending: 0, inProgress: 0, stale: 0, poison: 0, poisonRetriable: 0,
-  };
-  const sidecars: string[] = [];
-  walkSidecars(archiveDir, sidecars);
-  for (const file of sidecars) {
-    let parsed: any;
-    try {
-      parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== 'object' || parsed.version !== SCHEMA_VERSION) continue;
-    counts.total++;
-    switch (parsed.kind) {
-      case 'complete': counts.complete++; break;
-      case 'pending': counts.pending++; break;
-      case 'inProgress': counts.inProgress++; break;
-      case 'stale': counts.stale++; break;
-      case 'poison':
-        if (typeof parsed.attempts === 'number' && parsed.attempts >= MAX_ATTEMPTS) counts.poison++;
-        else counts.poisonRetriable++;
-        break;
-    }
-    if (typeof parsed.lastUpdated === 'string' &&
-        (!counts.newestLastUpdated || parsed.lastUpdated > counts.newestLastUpdated)) {
-      counts.newestLastUpdated = parsed.lastUpdated;
-    }
-  }
-  return counts;
+export function summaryProgress(jsonlPath: string): 'waiting' | 'failed' | 'settled' {
+  if (isCompleteBySize(jsonlPath) || !fs.existsSync(jsonlPath)) return 'settled';
+  const sidecar = readSidecar(jsonlPath);
+  const state = sidecar.kind === 'valid' ? sidecar.state : sidecar.kind === 'missing' ? readLegacyState(jsonlPath) : null;
+  if (state?.kind === 'complete') return 'settled';
+  return !state || isRetriable(state) ? 'waiting' : 'failed';
 }
 
 function walkSidecars(dir: string, out: string[]): void {
@@ -401,6 +360,7 @@ export function openConversationSyncStateStore(opts?: { archiveDir?: string }): 
     walkSidecars(archiveDir, sidecars);
     let count = 0;
     for (const sc of sidecars) {
+      if (isCompleteBySize(sc.replace(/\.sync\.json$/, '.jsonl'))) continue;
       try {
         const parsed = JSON.parse(fs.readFileSync(sc, 'utf-8'));
         if (

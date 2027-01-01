@@ -5,8 +5,10 @@ import { copyDistilled } from '../archive-distill.js';
 import { getExcludedProjects, findJsonlFiles, entryIsDirectory } from '../paths.js';
 import { log } from '../logger.js';
 import { areSummariesSkipped } from '../env-switches.js';
+import { openSummaryParts } from '../summary-parts.js';
 import {
   openConversationSyncStateStore,
+  isCompleteBySize,
   isRetriable,
   MAX_ATTEMPTS,
   SyncState,
@@ -95,6 +97,9 @@ export function resolveSummaryConcurrency(
 }
 
 export const DEFAULT_SUMMARY_LIMIT = 50;
+
+/** After this many chats in a row that Claude could not answer, a sync stops asking it. */
+const UNAVAILABLE_LIMIT = 3;
 const DEFAULT_SUMMARY_BUDGET_SEC = 300;
 
 /**
@@ -236,7 +241,7 @@ export function collectSummaryBacklog(
 ): Array<{ path: string; state: SyncState }> {
   const backlog: Array<{ path: string; state: SyncState }> = [];
   for (const file of conversations) {
-    if (queued.has(file) || isExcluded(file) || !fs.existsSync(file)) continue;
+    if (queued.has(file) || isExcluded(file) || isCompleteBySize(file) || !fs.existsSync(file)) continue;
     const state = store.load(file);
     if (state.kind !== 'complete') backlog.push({ path: file, state });
   }
@@ -332,6 +337,7 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
             state = store.markStale(destFile);
           } else {
             result.skipped++;
+            if (isCompleteBySize(destFile)) continue;
             state = store.load(destFile);
           }
 
@@ -370,7 +376,7 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
       }
       if (filesToSummarize.length === 0) return;
       const { parseConversation } = await import('../parser.js');
-      const { summarizeConversation, NoClaudeError } = await import('../summarizer.js');
+      const { detectTrivial, summarizeConversation, ClaudeUnavailableError } = await import('../summarizer.js');
       const { dedupAgainstSiblings } = await import('../dedup.js');
 
       const beforeFilter = filesToSummarize.length;
@@ -407,10 +413,15 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
 
       const total = toSummarize.length;
       let finished = 0;
+      // A usage limit or a lost login fails every chat alike, at the price of one
+      // `claude` start each. Counted in a row, so a chat that alone makes the
+      // server fail does not hold up the others. Codex and trivial chats need no
+      // Claude, so they go on, and their success says nothing about it.
+      let unavailableInARow = 0;
+      let hasClaude = options.hasClaude;
 
       async function summarizeOne(filePath: string, index: number): Promise<void> {
         const startedAt = Date.now();
-        const pre = store.load(filePath);
         const project = path.basename(path.dirname(filePath));
         emit({ type: 'summary-start', file: filePath, project, index, total });
         // Rows are numbered in completion order so parallel workers print 1, 2, 3...
@@ -428,27 +439,13 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
             return;
           }
 
-          // Only resume chunks if exchange count still matches; otherwise the
-          // conversation grew/shrank and cached chunks are stale.
-          const initialChunkSummaries =
-            pre.kind === 'inProgress' && pre.totalExchanges === exchanges.length
-              ? pre.chunkSummaries
-              : [];
-
           log.info(`  Summarizing ${path.basename(filePath)} (${exchanges.length} exchanges)...`);
           const rawSummary = await summarizeConversation(exchanges, {
-            hasClaude: options.hasClaude,
-            initialChunkSummaries,
-            onChunkComplete: (chunkSummaries, totalChunks, totalExchanges) => {
-              store.save(filePath, {
-                kind: 'inProgress',
-                chunkSummaries,
-                totalChunks,
-                totalExchanges,
-                lastUpdated: new Date().toISOString(),
-              });
-            },
+            hasClaude,
+            parts: openSummaryParts(filePath),
           });
+
+          if (detectTrivial(exchanges) === null && !exchanges.some(e => e.harness === 'codex')) unavailableInARow = 0;
 
           const summaryPath = filePath.replace('.jsonl', '-summary.txt');
           const { summary, deduped, similarity } = await dedupAgainstSiblings(rawSummary, summaryPath);
@@ -465,13 +462,15 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
           done(true);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
-          if (error instanceof NoClaudeError) {
+          if (error instanceof ClaudeUnavailableError) {
+            if (++unavailableInARow === UNAVAILABLE_LIMIT) {
+              hasClaude = false;
+              log.warn(`Claude was unavailable ${UNAVAILABLE_LIMIT} times in a row; not asking it again in this sync.`);
+            }
             done(false, msg);
             return;
           }
-          // Finished chunks saved `inProgress` over the earlier failure count; put it
-          // back, or a conversation that always fails partway is retried forever.
-          if (pre.kind === 'poison') store.save(filePath, pre);
+          unavailableInARow = 0;
           const newState = store.recordFailure(filePath, msg);
           const attempts = newState.kind === 'poison' ? newState.attempts : 0;
           log.warn(`    failed ${path.basename(filePath)} after ${Date.now() - startedAt}ms (attempt ${attempts}/${MAX_ATTEMPTS}): ${msg}`);

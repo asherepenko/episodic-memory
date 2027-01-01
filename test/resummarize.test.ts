@@ -458,6 +458,6 @@ describe('extractSummary', () => {
   it('throws on an API error returned as text instead of storing it as a summary', () => {
     expect(() => extractSummary('API Error: 529 overloaded')).toThrow(/API Error: 529/);
     expect(extractSummary('<summary>Fixed the API Error banner.</summary>')).toBe('Fixed the API Error banner.');
-    expect(extractSummary('API Error handling added to client.ts')).toBe('API Error handling added to client.ts');
+    expect(extractSummary('<summary>API Error handling added to client.ts</summary>')).toBe('API Error handling added to client.ts');
   });
 });
