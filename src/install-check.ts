@@ -22,10 +22,10 @@
  *   - proper-lockfile: intentionally absent — this fork backs file locks with
  *     Node builtins (see file-lock.ts).
  */
-import { accessSync, constants, existsSync } from 'fs';
-import { createRequire } from 'module';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
+import { hasClaude, SDK_PACKAGE } from './claude-binary.js';
 import { acquireFileLock, releaseFileLock } from './file-lock.js';
 
 const INSTALL_LOCK = '.episodic-memory-install.lock';
@@ -43,77 +43,52 @@ export const REQUIRED_PACKAGES = [
   'sqlite-vec',
 ];
 
-const SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk';
-
 /** Human-readable marker for a present SDK whose native binary is missing. */
 export const SDK_NATIVE_BINARY_MARKER = `${SDK_PACKAGE} (native CLI binary)`;
 
 /**
- * The Claude Agent SDK doesn't contain the CLI binary it talks to — it spawns a
- * platform-specific native binary shipped as a SEPARATE optional dependency
- * (e.g. `@anthropic-ai/claude-agent-sdk-darwin-arm64`). `/plugin install` runs
- * with `--omit=optional`, so the SDK package lands but its binary package does
- * not: summaries then throw "Native CLI binary for <platform> not found" while
- * every top-level dependency check passes.
- *
- * npm may hoist the platform package beside the SDK or keep it nested under the
- * SDK's own node_modules. Resolve from the SDK first, then probe both filesystem
- * layouts in case package exports block subpath resolution. Only meaningful when
- * the SDK itself is present — otherwise the SDK is already reported via
- * REQUIRED_PACKAGES and this would double-report.
+ * The Claude Agent SDK spawns a Claude Code binary from a SEPARATE optional
+ * platform package (e.g. `@anthropic-ai/claude-agent-sdk-darwin-arm64`).
+ * `/plugin install` runs with `--omit=optional`, so the SDK lands without it
+ * and summaries throw "Native CLI binary for <platform> not found". The user's
+ * own `claude` serves as well, and postinstall drops the copy when it can.
+ * Only meaningful when the SDK itself is present: otherwise REQUIRED_PACKAGES
+ * already reports it and this would double-report.
  */
-function sdkNativeBinaryMissing(nodeModules: string): boolean {
-  const sdkDir = join(nodeModules, SDK_PACKAGE);
-  const sdkPackageJson = join(sdkDir, 'package.json');
-  if (!existsSync(sdkPackageJson)) {
-    return false;
-  }
-
-  const platformBase = `${SDK_PACKAGE}-${process.platform}-${process.arch}`;
-  const packageNames = process.platform === 'linux'
-    ? [platformBase, `${platformBase}-musl`]
-    : [platformBase];
-  const binaryName = process.platform === 'win32' ? 'claude.exe' : 'claude';
-  const requireFromSdk = createRequire(sdkPackageJson);
-
-  for (const packageName of packageNames) {
-    const candidates: string[] = [];
-    try {
-      candidates.push(requireFromSdk.resolve(`${packageName}/${binaryName}`));
-    } catch {
-      // Package exports may reject direct subpath resolution; probe known npm layouts below.
-    }
-    candidates.push(
-      join(sdkDir, 'node_modules', packageName, binaryName),
-      join(nodeModules, packageName, binaryName),
-    );
-
-    for (const candidate of candidates) {
-      try {
-        accessSync(candidate, constants.X_OK);
-        return false;
-      } catch {
-        // Missing, inaccessible, or non-executable: continue to the next valid layout.
-      }
-    }
-  }
-  return true;
+function claudeBinaryMissing(nodeModules: string): boolean {
+  return existsSync(join(nodeModules, SDK_PACKAGE, 'package.json'))
+    && !hasClaude(nodeModules);
 }
 
 /**
- * Return the required packages whose package.json is missing under
- * `<pluginRoot>/node_modules`. Empty array means the install looks complete.
+ * sqlite-vec's native library also comes as an optional platform package, which
+ * `--omit=optional` drops. Returns its name when this platform has one and it
+ * is not installed.
+ */
+function missingSqliteVecPackage(nodeModules: string): string | null {
+  const name = `sqlite-vec-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`;
+  try {
+    const { optionalDependencies = {} } = JSON.parse(readFileSync(join(nodeModules, 'sqlite-vec', 'package.json'), 'utf-8'));
+    if (!(name in optionalDependencies)) return null;
+  } catch {
+    return null;
+  }
+  const installed = [join(nodeModules, name), join(nodeModules, 'sqlite-vec', 'node_modules', name)]
+    .some(dir => existsSync(join(dir, 'package.json')));
+  return installed ? null : name;
+}
+
+/**
+ * What search, the MCP server and read-only commands cannot start without: the
+ * required packages whose package.json is missing under
+ * `<pluginRoot>/node_modules`, and sqlite-vec's native library. Only summaries
+ * run `claude`, so it is neither reported nor looked for here.
  *
  * Probing each package's package.json — not just the directory — catches
  * partial extractions where the folder exists but the manifest hasn't been
  * written yet (#95 Bug 1).
- *
- * Also probes the SDK's optional native binary (see sdkNativeBinaryMissing):
- * reporting it as missing lets the self-heal `npm install` — which does NOT
- * pass `--omit=optional` — pull the right platform binary and restore summaries
- * for `/plugin install` users on every OS.
  */
-export function findMissingDeps(pluginRoot: string): string[] {
+export function missingForSearch(pluginRoot: string): string[] {
   const nodeModules = join(pluginRoot, 'node_modules');
   if (!existsSync(nodeModules)) {
     return REQUIRED_PACKAGES.slice();
@@ -121,9 +96,21 @@ export function findMissingDeps(pluginRoot: string): string[] {
   const missing = REQUIRED_PACKAGES.filter(
     pkg => !existsSync(join(nodeModules, pkg, 'package.json'))
   );
-  if (!missing.includes(SDK_PACKAGE) && sdkNativeBinaryMissing(nodeModules)) {
-    missing.push(SDK_NATIVE_BINARY_MARKER);
-  }
+  const sqliteVec = missingSqliteVecPackage(nodeModules);
+  if (sqliteVec) missing.push(sqliteVec);
+  return missing;
+}
+
+/**
+ * Everything missing from the install, including a `claude` to write summaries
+ * (see claudeBinaryMissing). Reporting that one lets the self-heal
+ * `npm install` — which does NOT pass `--omit=optional` — pull the right
+ * platform binary and restore summaries for `/plugin install` users on every
+ * OS. Empty array means the install looks complete.
+ */
+export function findMissingDeps(pluginRoot: string): string[] {
+  const missing = missingForSearch(pluginRoot);
+  if (claudeBinaryMissing(join(pluginRoot, 'node_modules'))) missing.push(SDK_NATIVE_BINARY_MARKER);
   return missing;
 }
 
@@ -131,8 +118,8 @@ export function findMissingDeps(pluginRoot: string): string[] {
  * Self-heal a missing/partial install, serialized by a file lock so that
  * concurrent entry points (MCP wrapper, CLI shims, the SessionStart hook, and
  * any `/plugin install`-triggered install) never run two `npm install`
- * processes against the same node_modules at once. Returns true when all
- * required deps are present afterward.
+ * processes against the same node_modules at once. Returns true when nothing
+ * but the summarizer's `claude` is missing afterward.
  *
  * Output streams to stderr so it never corrupts stdout (MCP protocol / CLI
  * data). No-op (returns true) when deps are already present.
@@ -146,10 +133,10 @@ export function installDepsSync(pluginRoot: string): boolean {
   if (!lock) {
     // Another installer holds the lock. Don't race a second npm install — wait
     // for the holder to finish (deps appear), up to ~120s.
-    for (let i = 0; i < 120 && findMissingDeps(pluginRoot).length > 0; i++) {
+    for (let i = 0; i < 120 && missingForSearch(pluginRoot).length > 0; i++) {
       sleepSync(1000);
     }
-    return findMissingDeps(pluginRoot).length === 0;
+    return missingForSearch(pluginRoot).length === 0;
   }
 
   try {
@@ -166,8 +153,17 @@ export function installDepsSync(pluginRoot: string): boolean {
       stdio: ['ignore', 'inherit', 'inherit'],
       shell: isWindows,
     });
-    if (result.status === 0 && findMissingDeps(pluginRoot).length === 0) {
+    const missing = findMissingDeps(pluginRoot);
+    if (missing.length === 0) {
       process.stderr.write('episodic-memory: dependencies installed.\n');
+      return true;
+    }
+    // npm also exits 0 when it could not download an optional package.
+    if (missing.every(dep => dep === SDK_NATIVE_BINARY_MARKER)) {
+      process.stderr.write(
+        `episodic-memory: could not download Claude Code (npm status=${result.status ?? 'unknown'}); ` +
+        'Claude summaries wait until a later sync can. Everything else works.\n'
+      );
       return true;
     }
     process.stderr.write(

@@ -39,10 +39,10 @@ describe('a failed synthesis of a long conversation', () => {
     ['error_during_execution', { subtype: 'error_during_execution', result: '' }],
   ])('falls back to the part summaries on %s, unless told not to', async (message, reply) => {
     sdk.synthesis = reply;
-    const summary = await summarizeConversation(exchanges);
+    const summary = await summarizeConversation(exchanges, { hasClaude: true });
     expect(summary).toContain('Part done.');
     expect(summary).not.toContain(message);
-    await expect(summarizeConversation(exchanges, { requireSynthesis: true })).rejects.toThrow(message);
+    await expect(summarizeConversation(exchanges, { hasClaude: true, requireSynthesis: true })).rejects.toThrow(message);
   });
 });
 
@@ -74,10 +74,10 @@ describe('a long conversation that always fails partway', () => {
     writeFileSync(join(source, 'proj', 'c.jsonl'), lines.map(l => JSON.stringify(l)).join('\n') + '\n');
     sdk.failChunk = 'part 2/2';
 
-    for (let i = 0; i < 3; i++) await syncConversations(source, archive, { skipIndex: true });
+    for (let i = 0; i < 3; i++) await syncConversations(source, archive, { skipIndex: true, hasClaude: true });
     expect(openConversationSyncStateStore().load(join(archive, 'proj', 'c.jsonl'))).toMatchObject({ kind: 'poison', attempts: 3 });
     const before = sdk.prompts;
-    await syncConversations(source, archive, { skipIndex: true });
+    await syncConversations(source, archive, { skipIndex: true, hasClaude: true });
     expect(sdk.prompts).toBe(before);
   });
 });

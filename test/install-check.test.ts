@@ -16,13 +16,21 @@ describe('findMissingDeps', () => {
     : '@anthropic-ai/claude-agent-sdk-darwin-arm64';
   let pluginRoot: string;
   let nodeModules: string;
+  const HOME_VARS = ['HOME', 'USERPROFILE'];
+  const savedHomes = HOME_VARS.map(name => process.env[name]);
 
   beforeEach(() => {
     pluginRoot = mkdtempSync(join(tmpdir(), 'em-install-check-'));
+    // No installed `claude`, so only the SDK's own copy counts.
+    for (const name of HOME_VARS) process.env[name] = pluginRoot;
     nodeModules = join(pluginRoot, 'node_modules');
   });
 
   afterEach(() => {
+    HOME_VARS.forEach((name, i) => {
+      if (savedHomes[i] === undefined) delete process.env[name];
+      else process.env[name] = savedHomes[i];
+    });
     rmSync(pluginRoot, { recursive: true, force: true });
   });
 

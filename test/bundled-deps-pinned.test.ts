@@ -50,6 +50,10 @@ describe('bundled dependencies', () => {
     expect(JSON.parse(read(`${folder}/package.json`)).version).toBe(pin);
   });
 
+  it('esbuild is pinned, because another version can print the same code differently', () => {
+    expect(pkg.devDependencies.esbuild).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
   it('the committed bundle is what the sources and installed packages build', () => {
     const outfile = join(outDir, 'mcp-server.js');
     const [bin, ...args] = pkg.scripts.bundle.split(' ').map((a: string) => a.startsWith('--outfile=') ? `--outfile=${outfile}` : a);

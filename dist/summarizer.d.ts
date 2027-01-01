@@ -1,5 +1,13 @@
 import { ConversationExchange } from './types.js';
 /**
+ * There is no `claude` to write this summary with. Nothing is wrong with the
+ * conversation, so callers must not count it as a failed attempt: enough of
+ * those skip a conversation for good.
+ */
+export declare class NoClaudeError extends Error {
+    constructor();
+}
+/**
  * Thrown by callClaude when the SDK yields an `is_error: true` result message.
  * Carries the SDK's `subtype` and `session_id` as typed fields so callers can
  * dispatch on structural metadata rather than parsing error message text (#93).
@@ -71,6 +79,8 @@ export interface SummarizeOptions {
     sessionId?: string;
     /** Throw when the final synthesis fails, instead of returning the joined part summaries. */
     requireSynthesis?: boolean;
+    /** Default: looked up once per process. */
+    hasClaude?: boolean;
     /** Pre-existing chunk summaries (resumption from a previous run). */
     initialChunkSummaries?: string[];
     /** Called after each chunk completes; caller persists. */

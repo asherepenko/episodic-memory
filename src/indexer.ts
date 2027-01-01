@@ -6,7 +6,7 @@ import { initDatabase, insertExchange, purgeArchivePath } from './db.js';
 import { copyDistilled } from './archive-distill.js';
 import { parseConversation } from './parser.js';
 import { initEmbeddings, generateExchangeEmbedding } from './embeddings.js';
-import { summarizeConversation } from './summarizer.js';
+import { NoClaudeError, summarizeConversation } from './summarizer.js';
 import { ConversationExchange } from './types.js';
 import { createUi, plural } from './cli-ui.js';
 import { fullProjectName } from './sync-report.js';
@@ -14,6 +14,7 @@ import { getArchiveDir, getExcludedProjects, getConversationSourceDirs, findJson
 import {
   openConversationSyncStateStore,
   isRetriable,
+  type ConversationSyncStateStore,
   type SyncState,
 } from './sync/conversation-sync-state.js';
 
@@ -28,6 +29,12 @@ import {
 export function shouldQueueForSummaryState(state: SyncState): boolean {
   if (state.kind === 'complete') return false;
   return isRetriable(state);
+}
+
+/** Keep a failed summary retryable on a later run (#96), up to the retry limit. */
+function recordSummaryFailure(store: ConversationSyncStateStore, archivePath: string, error: unknown): void {
+  if (error instanceof NoClaudeError) return;
+  store.recordFailure(archivePath, error instanceof Error ? error.message : String(error));
 }
 
 export interface IndexScope {
@@ -233,7 +240,7 @@ export async function indexConversations(
           } catch (error) {
             // Record the failure in SyncState so it is retryable on a later run
             // (and eventually poisoned past the retry threshold) (#96).
-            store.recordFailure(conv.archivePath, error instanceof Error ? error.message : String(error));
+            recordSummaryFailure(store, conv.archivePath, error);
             console.log(`  ✗ ${conv.file}: ${error}`);
             return null;
           }
@@ -362,7 +369,7 @@ async function indexSessionWork(sessionId: string, noSummaries: boolean): Promis
             outcome.summary = 'summarized';
           } catch (error) {
             // Record the failure in SyncState so it is retryable on a later run (#96).
-            store.recordFailure(archivePath, error instanceof Error ? error.message : String(error));
+            recordSummaryFailure(store, archivePath, error);
             outcome.summary = 'summary failed';
             outcome.summaryError = error instanceof Error ? error.message : String(error);
           }
@@ -498,7 +505,7 @@ export async function indexUnprocessed(concurrency: number = 1, noSummaries: boo
           return summary;
         } catch (error) {
           // Record the failure in SyncState so it is retryable on a later run (#96).
-          store.recordFailure(conv.archivePath, error instanceof Error ? error.message : String(error));
+          recordSummaryFailure(store, conv.archivePath, error);
           console.log(`  ✗ ${conv.project}/${conv.file}: ${error}`);
           return null;
         }

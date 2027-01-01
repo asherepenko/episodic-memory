@@ -41,6 +41,9 @@ import { basename, join, sep } from 'path';
  * repo root in 1.5.9 — where Claude Code was auto-discovering it as a project
  * server — so an install from an earlier version is complete with the old path
  * and must not be reported as broken.
+ *
+ * `doctor install` checks every cached version against this list, so list only
+ * paths that all released versions have.
  */
 export const REQUIRED_ENTRIES = [
   'package.json',

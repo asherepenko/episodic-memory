@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.19.0] - 2027-01-01
+
+### Changed
+- **The first search after a break is much faster.** On a 3.4 GB index of 131,000 exchanges on a USB drive, a first search inside one repo went from 50 to 8 seconds, and a first search everywhere from 23 to 9. Searches after that went from 3.1 to 0.8 seconds. The search used to open every matching conversation to check one flag; it now checks an index. Results and their order are the same.
+- **Installs are about 340 MB smaller if you have Claude Code.** The plugin came with its own copy of Claude Code for writing summaries. It now deletes that copy at install time when `~/.local/bin/claude`, where Claude Code's own installer puts it, is the same version or newer, and uses yours. Otherwise the copy stays. If you remove or downgrade `claude` later, the next sync fetches the copy again.
+
+### Fixed
+- **A sync lock left by a release before 1.4.12 is respected while its owner is running.** It was read as broken, so a second sync could start beside the first.
+- **A missing `sqlite-vec` platform package is now found and repaired at startup.** It was only repaired when the bundled Claude Code was missing too.
+
 ## [1.18.1] - 2027-01-01
 
 ### Security

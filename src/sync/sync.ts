@@ -69,6 +69,7 @@ export interface SyncOptions {
   summaryLimit?: number; // Max summaries to generate per run (default: DEFAULT_SUMMARY_LIMIT)
   summaryBudgetMs?: number; // Stop starting summaries after this long; overrides EPISODIC_MEMORY_SUMMARY_BUDGET_SEC (Infinity = none)
   concurrency?: number;  // Parallel summary workers; overrides EPISODIC_MEMORY_CONCURRENCY (default: 2)
+  hasClaude?: boolean; // Passed to summarizeConversation
   onEvent?: (event: SyncEvent) => void;
 }
 
@@ -369,7 +370,7 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
       }
       if (filesToSummarize.length === 0) return;
       const { parseConversation } = await import('../parser.js');
-      const { summarizeConversation } = await import('../summarizer.js');
+      const { summarizeConversation, NoClaudeError } = await import('../summarizer.js');
       const { dedupAgainstSiblings } = await import('../dedup.js');
 
       const beforeFilter = filesToSummarize.length;
@@ -436,6 +437,7 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
 
           log.info(`  Summarizing ${path.basename(filePath)} (${exchanges.length} exchanges)...`);
           const rawSummary = await summarizeConversation(exchanges, {
+            hasClaude: options.hasClaude,
             initialChunkSummaries,
             onChunkComplete: (chunkSummaries, totalChunks, totalExchanges) => {
               store.save(filePath, {
@@ -463,6 +465,10 @@ export function createSyncSession(destDir: string, options: SyncOptions = {}): S
           done(true);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
+          if (error instanceof NoClaudeError) {
+            done(false, msg);
+            return;
+          }
           // Finished chunks saved `inProgress` over the earlier failure count; put it
           // back, or a conversation that always fails partway is retried forever.
           if (pre.kind === 'poison') store.save(filePath, pre);

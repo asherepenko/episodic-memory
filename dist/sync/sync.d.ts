@@ -64,6 +64,7 @@ export interface SyncOptions {
     summaryLimit?: number;
     summaryBudgetMs?: number;
     concurrency?: number;
+    hasClaude?: boolean;
     onEvent?: (event: SyncEvent) => void;
 }
 export interface IndexArchiveOptions {

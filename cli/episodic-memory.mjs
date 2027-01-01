@@ -24,12 +24,13 @@ if (!isBackgroundSync) {
   repairInstall(pluginRoot);
 }
 
-const { findMissingDeps, installDepsSync } = await import('../dist/install-check.js');
+const { findMissingDeps, missingForSearch, installDepsSync } = await import('../dist/install-check.js');
 
 // `/plugin install` / `/plugin update` may not run `npm install` before the
 // CLI is first invoked, leaving node_modules/ missing or partial. Probe each
 // required package (not just node_modules/ existence) and self-heal (#95).
-const missing = findMissingDeps(pluginRoot);
+const writesSummaries = ['sync', 'index'].includes(process.argv[2]) && !process.argv.includes('--no-summaries');
+const missing = writesSummaries ? findMissingDeps(pluginRoot) : missingForSearch(pluginRoot);
 if (missing.length > 0) {
   if (isBackgroundSync) {
     // Hook-only invocation: kick off a detached, lock-guarded install so the

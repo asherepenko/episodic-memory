@@ -72,7 +72,17 @@ function rebuild(extraArgs) {
 // Codex refuses to trust a plugin that contains symlinks; npm's .bin shims are
 // symlinks and nothing in the plugin uses them. Strip them on every path,
 // including the fast path below.
-removeNpmBinShims(fileURLToPath(new URL('..', import.meta.url)));
+const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+removeNpmBinShims(pluginRoot);
+
+// Drop the Agent SDK's 340 MB copy of Claude Code when the user's own `claude`
+// can do the job. Loaded dynamically: dist/ may be missing in a partial install.
+try {
+  const { removeBundledClaude } = await import('../dist/claude-binary.js');
+  removeBundledClaude(pluginRoot);
+} catch (err) {
+  console.error(`episodic-memory: kept the bundled claude (${err.message})`);
+}
 
 // Fast path: a usable binary may already be present (prebuild fetched during
 // `npm install`, or a prior postinstall built it). Don't rebuild needlessly.

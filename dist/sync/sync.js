@@ -282,7 +282,7 @@ export function createSyncSession(destDir, options = {}) {
             if (filesToSummarize.length === 0)
                 return;
             const { parseConversation } = await import('../parser.js');
-            const { summarizeConversation } = await import('../summarizer.js');
+            const { summarizeConversation, NoClaudeError } = await import('../summarizer.js');
             const { dedupAgainstSiblings } = await import('../dedup.js');
             const beforeFilter = filesToSummarize.length;
             const eligible = filesToSummarize.filter(f => f.state.kind !== 'poison' || isRetriable(f.state));
@@ -336,6 +336,7 @@ export function createSyncSession(destDir, options = {}) {
                         : [];
                     log.info(`  Summarizing ${path.basename(filePath)} (${exchanges.length} exchanges)...`);
                     const rawSummary = await summarizeConversation(exchanges, {
+                        hasClaude: options.hasClaude,
                         initialChunkSummaries,
                         onChunkComplete: (chunkSummaries, totalChunks, totalExchanges) => {
                             store.save(filePath, {
@@ -363,6 +364,10 @@ export function createSyncSession(destDir, options = {}) {
                 }
                 catch (error) {
                     const msg = error instanceof Error ? error.message : String(error);
+                    if (error instanceof NoClaudeError) {
+                        done(false, msg);
+                        return;
+                    }
                     // Finished chunks saved `inProgress` over the earlier failure count; put it
                     // back, or a conversation that always fails partway is retried forever.
                     if (pre.kind === 'poison')

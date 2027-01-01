@@ -7641,16 +7641,13 @@ function readLockRecord(lockPath) {
   } catch {
     return null;
   }
-  if (!raw) return null;
   try {
-    const obj = JSON.parse(raw);
-    if (obj && typeof obj.pid === "number" && obj.pid > 0) {
-      return { pid: obj.pid, token: typeof obj.token === "string" ? obj.token : null };
-    }
-    return null;
+    const parsed = JSON.parse(raw);
+    const pid = typeof parsed === "number" ? parsed : parsed?.pid;
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    return { pid, token: typeof parsed.token === "string" ? parsed.token : null };
   } catch {
-    const pid = parseInt(raw, 10);
-    return Number.isFinite(pid) && pid > 0 ? { pid, token: null } : null;
+    return null;
   }
 }
 function holderStillValid(record2) {
@@ -8529,7 +8526,7 @@ var VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    VERSION = "1.18.1";
+    VERSION = "1.19.0";
   }
 });
 
@@ -31978,6 +31975,75 @@ var StdioServerTransport = class {
 init_db();
 init_embeddings();
 
+// src/exchange-lists.ts
+var EXACT_SCAN_MAX = 2e4;
+var KNN_K_MAX = 4096;
+var EXCHANGE_COLUMNS = `
+        e.id,
+        e.project,
+        e.timestamp,
+        e.user_message,
+        e.assistant_message,
+        e.archive_path,
+        e.line_start,
+        e.line_end,
+        e.parent_uuid,
+        e.is_sidechain,
+        e.harness,
+        e.session_id,
+        e.cwd,
+        e.git_branch,
+        e.claude_version,
+        e.agent_version,
+        e.model,
+        e.model_provider,
+        e.thinking_level,
+        e.thinking_disabled,
+        e.thinking_triggers`;
+function allowed(rowid, filter) {
+  return ["e.is_sidechain = 0", ...filter.parts].map((part) => `+${rowid} IN (SELECT e.rowid FROM exchanges AS e WHERE ${part})`).join(" AND ");
+}
+function loadRanked(ranked, distance) {
+  return `
+    SELECT ${EXCHANGE_COLUMNS}, ${distance} AS distance
+    FROM (${ranked}) AS h
+    JOIN exchanges AS e ON e.rowid = h.rid
+    ORDER BY h.rank
+  `;
+}
+function exchangeTextList(db, match, filter, limit) {
+  return db.prepare(loadRanked(`
+    SELECT f.rowid AS rid, bm25(exchanges_fts, 2.0, 1.0) AS rank
+    FROM exchanges_fts AS f
+    WHERE exchanges_fts MATCH ? AND ${allowed("f.rowid", filter)}
+    ORDER BY rank
+    LIMIT ?
+  `, "0")).all(match, ...filter.params, limit);
+}
+function exchangeVectorList(db, vector, filter, k, hasRepo, exactScanMax = EXACT_SCAN_MAX) {
+  const scoped = !hasRepo ? 0 : db.prepare(`
+    SELECT COUNT(*) AS n FROM exchanges AS e WHERE ${allowed("e.rowid", filter)}
+  `).get(...filter.params).n;
+  if (hasRepo && scoped <= exactScanMax) {
+    return db.prepare(loadRanked(`
+      SELECT e.rowid AS rid, vec_distance_l2(vec.embedding, ?) AS rank
+      FROM exchanges AS e
+      JOIN vec_exchanges AS vec ON vec.id = e.id
+      WHERE ${allowed("e.rowid", filter)}
+      ORDER BY rank, rid
+      LIMIT ?
+    `, "h.rank")).all(vector, ...filter.params, k);
+  }
+  return db.prepare(loadRanked(`
+    SELECT e.rowid AS rid, vec.distance AS rank
+    FROM vec_exchanges AS vec
+    JOIN exchanges AS e ON vec.id = e.id
+    WHERE vec.embedding MATCH ? AND k = ? AND ${allowed("e.rowid", filter)}
+    ORDER BY rank
+    LIMIT ?
+  `, "h.rank")).all(vector, hasRepo ? KNN_K_MAX : k, ...filter.params, k);
+}
+
 // src/summary-search.ts
 var SUMMARY_COLUMNS = "s.exchange_id AS id, s.archive_path, s.timestamp, s.decisions";
 function hitFromRow(row) {
@@ -31990,13 +32056,14 @@ function hitFromRow(row) {
   };
 }
 function searchSummaries(db, match, vector, filter, k) {
+  const conditions = filter.parts.map((part) => `AND ${part}`).join(" ");
   const fts = match === null ? [] : db.prepare(`
     SELECT ${SUMMARY_COLUMNS}
     FROM session_summaries_fts AS f
     JOIN session_summaries AS s ON s.id = f.rowid
     WHERE session_summaries_fts MATCH ?
       AND s.exchange_id IS NOT NULL
-      ${filter.sql}
+      ${conditions}
     ORDER BY bm25(session_summaries_fts, 3.0, 1.0, 1.0)
     LIMIT ?
   `).all(match, ...filter.params, k).map(hitFromRow);
@@ -32005,7 +32072,7 @@ function searchSummaries(db, match, vector, filter, k) {
     FROM session_summaries AS s
     JOIN vec_session_summaries AS v ON v.id = s.archive_path
     WHERE s.exchange_id IS NOT NULL
-      ${filter.sql}
+      ${conditions}
     ORDER BY distance ASC
     LIMIT ?
   `).all(vector, ...filter.params, k).map(hitFromRow);
@@ -32192,8 +32259,6 @@ function rankWithRecency(items, now, weight) {
 import fs6 from "fs";
 import readline from "readline";
 var COLLAPSE_FANOUT = 3;
-var EXACT_SCAN_MAX = 2e4;
-var KNN_K_MAX = 4096;
 function normalizeRepo(repo) {
   if (!repo.startsWith("/")) throw new Error(`repo must be an absolute path, got "${repo}"`);
   const trimmed = repo.replace(/\/+$/, "");
@@ -32235,36 +32300,11 @@ function buildSearchFilters(options, alias = "e") {
     parts.push(alias === "e" ? "e.git_branch = ?" : "s.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)");
     params.push(options.git_branch);
   }
-  return {
-    sql: parts.length ? `AND ${parts.join(" AND ")}` : "",
-    params
-  };
+  return { parts, params };
 }
 function hasMetadataFilters(options) {
   return Boolean(options.project || options.session_id || options.git_branch || options.repo);
 }
-var EXCHANGE_SELECT_COLUMNS = `
-        e.id,
-        e.project,
-        e.timestamp,
-        e.user_message,
-        e.assistant_message,
-        e.archive_path,
-        e.line_start,
-        e.line_end,
-        e.parent_uuid,
-        e.is_sidechain,
-        e.harness,
-        e.session_id,
-        e.cwd,
-        e.git_branch,
-        e.claude_version,
-        e.agent_version,
-        e.model,
-        e.model_provider,
-        e.thinking_level,
-        e.thinking_disabled,
-        e.thinking_triggers`;
 function exchangeFromRow(row) {
   return {
     id: row.id,
@@ -32373,50 +32413,15 @@ async function searchConversations(query, options = {}) {
   let queryVector;
   let vecRows = [];
   let textRows = [];
-  const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+  const filter = buildSearchFilters(options);
   const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
   if (mode === "vector" || mode === "both") {
     queryVector = Buffer.from(new Float32Array(queryEmbedding).buffer);
-    const scoped = options.repo === void 0 ? 0 : db.prepare(`
-      SELECT COUNT(*) AS n FROM exchanges AS e WHERE e.is_sidechain = 0 ${filterClause}
-    `).get(...filterParams).n;
-    vecRows = options.repo !== void 0 && scoped <= EXACT_SCAN_MAX ? db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        vec_distance_l2(vec.embedding, ?) AS distance
-      FROM exchanges AS e
-      JOIN vec_exchanges AS vec ON vec.id = e.id
-      WHERE e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY distance ASC
-      LIMIT ?
-    `).all(queryVector, ...filterParams, k).map((row) => ({ ...row, fromVector: true })) : db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        vec.distance
-      FROM vec_exchanges AS vec
-      JOIN exchanges AS e ON vec.id = e.id
-      WHERE vec.embedding MATCH ?
-        AND k = ?
-        AND e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY vec.distance ASC
-    `).all(queryVector, options.repo === void 0 ? k : KNN_K_MAX, ...filterParams).slice(0, k).map((row) => ({ ...row, fromVector: true }));
+    vecRows = exchangeVectorList(db, queryVector, filter, k, options.repo !== void 0).map((row) => ({ ...row, fromVector: true }));
   }
   const match = mode === "vector" ? null : buildLexicalQuery(query);
   if (match !== null) {
-    textRows = db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        0 as distance
-      FROM exchanges_fts AS f
-      JOIN exchanges AS e ON e.rowid = f.rowid
-      WHERE exchanges_fts MATCH ?
-        AND e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY bm25(exchanges_fts, 2.0, 1.0)
-      LIMIT ?
-    `).all(match, ...filterParams, retrieveLimit);
+    textRows = exchangeTextList(db, match, filter, retrieveLimit);
   }
   const summaries = searchSummaries(db, match, queryVector, buildSearchFilters(options, "s"), k);
   const summaryById = /* @__PURE__ */ new Map();
@@ -32430,7 +32435,7 @@ async function searchConversations(query, options = {}) {
   const missing = fusedScored.map((f) => f.row.id).filter((id) => !rowById.has(id));
   if (missing.length > 0) {
     const hydrated = db.prepare(`
-      SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
+      SELECT ${EXCHANGE_COLUMNS} FROM exchanges AS e
       WHERE e.id IN (${missing.map(() => "?").join(",")})
     `).all(...missing);
     for (const row of hydrated) rowById.set(row.id, row);

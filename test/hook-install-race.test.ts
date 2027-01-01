@@ -47,7 +47,8 @@ describe('SessionStart hook install-race tolerance', () => {
     // The shim statically imports its sibling integrity module; stage it too.
     copyFileSync(join(REPO_ROOT, 'cli', 'repair.mjs'), join(stageDir, 'cli', 'repair.mjs'));
     copyFileSync(join(REPO_ROOT, 'dist', 'install-check.js'), join(stageDir, 'dist', 'install-check.js'));
-    // install-check imports file-lock at load; stage it so the shim's import chain resolves.
+    // install-check imports these at load; stage them so the shim's import chain resolves.
+    copyFileSync(join(REPO_ROOT, 'dist', 'claude-binary.js'), join(stageDir, 'dist', 'claude-binary.js'));
     copyFileSync(join(REPO_ROOT, 'dist', 'file-lock.js'), join(stageDir, 'dist', 'file-lock.js'));
     // Plant a dist/cli/episodic-memory.js that would crash on import so we can
     // confirm the shim short-circuited before spawning it.
@@ -148,5 +149,39 @@ describe('SessionStart hook install-race tolerance', () => {
 
     // Deps present → shim spawns child → planted child throws → nonzero exit.
     expect(result.status).not.toBe(0);
+  });
+
+  // Only summaries run `claude`. A command that writes none must start without
+  // waiting for npm to download it again.
+  describe.skipIf(process.platform === 'win32')('when only claude is missing', () => {
+    it.each([
+      [['episodic-memory.mjs', 'search', 'whatever'], false],
+      [['episodic-memory.mjs', 'index', '--no-summaries'], false],
+      [['search-conversations.mjs', 'whatever'], false],
+      [['index-conversations.mjs', '--no-summaries'], false],
+      [['../dist/cli/mcp-server-wrapper.js'], false],
+      [['episodic-memory.mjs', 'sync'], true],
+      [['index-conversations.mjs'], true],
+    ])('%j runs npm first: %s', (args, runsNpm) => {
+      for (const pkg of REQUIRED_PACKAGES) plantPackage(pkg);
+      for (const shim of ['search-conversations.mjs', 'index-conversations.mjs']) {
+        copyFileSync(join(REPO_ROOT, 'cli', shim), join(stageDir, 'cli', shim));
+      }
+      copyFileSync(join(REPO_ROOT, 'dist', 'cli', 'mcp-server-wrapper.js'), join(stageDir, 'dist', 'cli', 'mcp-server-wrapper.js'));
+      for (const entry of ['cli/episodic-memory.js', 'cli/search-conversations.js', 'cli/index-conversations.js', 'mcp-server.js']) {
+        writeFileSync(join(stageDir, 'dist', entry), `console.log('started');\n`);
+      }
+      const npmRan = join(stageDir, 'npm-ran');
+      mkdirSync(join(stageDir, 'bin'));
+      writeFileSync(join(stageDir, 'bin', 'npm'), `#!/bin/sh\ntouch "${npmRan}"\nexit 1\n`, { mode: 0o755 });
+
+      const result = spawnSync(process.execPath, [join(stageDir, 'cli', args[0]), ...args.slice(1)], {
+        encoding: 'utf-8',
+        env: { ...process.env, HOME: stageDir, CLAUDE_PLUGIN_ROOT: stageDir, PATH: `${join(stageDir, 'bin')}:${process.env.PATH}` },
+      });
+
+      expect(result.stdout).toContain('started');
+      expect(existsSync(npmRan)).toBe(runsNpm);
+    });
   });
 });

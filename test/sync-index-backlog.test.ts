@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync, utimesSync } from 'fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync, utimesSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
-import { syncConversations, indexArchive } from '../src/sync/index.js';
+import { syncConversations, indexArchive, openConversationSyncStateStore } from '../src/sync/index.js';
 import type { SyncEvent } from '../src/sync/index.js';
 import { suppressConsole, testTimeoutMs } from './test-utils.js';
 
@@ -122,5 +122,23 @@ describe('sync index backlog', () => {
       expect.objectContaining({ type: 'project-done', project: 'project-a', index: 1, total: 2, copied: 0, indexed: 0 }),
       expect.objectContaining({ type: 'project-done', project: 'project-b', index: 2, total: 2, copied: 1, indexed: 1, exchanges: 1 }),
     ]);
+  }, testTimeoutMs(60000));
+
+  // Counting it as a failure would skip the conversation for good after three
+  // syncs, even once claude is back. Summaries that need no claude go on.
+  it('leaves only the summaries that need claude for a later sync when there is none', async () => {
+    mkdirSync(join(sourceDir, 'project-a'), { recursive: true });
+    writeFileSync(join(sourceDir, 'project-a', 'long.jsonl'), conversation('long question '.repeat(50), 'an answer'));
+    writeFileSync(join(sourceDir, 'project-a', 'trivial.jsonl'), conversation('a question', 'an answer'));
+    const hasSummary = (name: string) => existsSync(join(destDir, 'project-a', `${name}-summary.txt`));
+
+    const first = await syncConversations(sourceDir, destDir, { hasClaude: false });
+    expect(first.summarized).toBe(1);
+    expect(first.errors).toEqual([]);
+    for (let i = 0; i < 3; i++) await syncConversations(sourceDir, destDir, { hasClaude: false });
+
+    expect(exchangeCount(dbPath)).toBe(2);
+    expect([hasSummary('trivial'), hasSummary('long')]).toEqual([true, false]);
+    expect(openConversationSyncStateStore().load(join(destDir, 'project-a', 'long.jsonl')).kind).toBe('pending');
   }, testTimeoutMs(60000));
 });

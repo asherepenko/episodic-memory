@@ -1,5 +1,6 @@
 import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding, EMBEDDER, EmbeddingUnavailableError } from './embeddings.js';
+import { EXCHANGE_COLUMNS, exchangeTextList, exchangeVectorList } from './exchange-lists.js';
 import { searchSummaries } from './summary-search.js';
 import { parseSummary } from './summary-index.js';
 import { queryTokens, buildSnippet } from './snippet.js';
@@ -8,10 +9,6 @@ import fs from 'fs';
 import readline from 'readline';
 /** Candidates retrieved per result slot when collapsing, so `limit` sessions survive. */
 const COLLAPSE_FANOUT = 3;
-/** Up to this many repo-filtered exchanges are scored exactly instead of through vec0's KNN. */
-const EXACT_SCAN_MAX = 20000;
-/** KNN candidates when a repo filter matches too many exchanges for an exact scan. */
-const KNN_K_MAX = 4096;
 /**
  * Validate and normalize a `repo` filter: it must be absolute; trailing
  * slashes are dropped and `/` alone means no filter (undefined).
@@ -37,7 +34,7 @@ export function repoCwdClause(alias, repo) {
     };
 }
 /**
- * Build the AND-clause and bound-parameter list that constrains a search
+ * Build the conditions and bound-parameter list that constrain a search
  * by the optional time and metadata filters. Bound parameters keep us
  * safe from SQL injection without regex-based input scrubbing.
  */
@@ -70,36 +67,11 @@ function buildSearchFilters(options, alias = 'e') {
         parts.push(alias === 'e' ? 'e.git_branch = ?' : 's.exchange_id IN (SELECT id FROM exchanges WHERE git_branch = ?)');
         params.push(options.git_branch);
     }
-    return {
-        sql: parts.length ? `AND ${parts.join(' AND ')}` : '',
-        params,
-    };
+    return { parts, params };
 }
 function hasMetadataFilters(options) {
     return Boolean(options.project || options.session_id || options.git_branch || options.repo);
 }
-const EXCHANGE_SELECT_COLUMNS = `
-        e.id,
-        e.project,
-        e.timestamp,
-        e.user_message,
-        e.assistant_message,
-        e.archive_path,
-        e.line_start,
-        e.line_end,
-        e.parent_uuid,
-        e.is_sidechain,
-        e.harness,
-        e.session_id,
-        e.cwd,
-        e.git_branch,
-        e.claude_version,
-        e.agent_version,
-        e.model,
-        e.model_provider,
-        e.thinking_level,
-        e.thinking_disabled,
-        e.thinking_triggers`;
 function exchangeFromRow(row) {
     return {
         id: row.id,
@@ -256,55 +228,18 @@ export async function searchConversations(query, options = {}) {
     let queryVector;
     let vecRows = [];
     let textRows = [];
-    const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+    const filter = buildSearchFilters(options);
     // vec0 applies KNN before WHERE, so when extra metadata filters are active
     // we ask for more candidates than `limit` and trim afterwards.
     const k = hasMetadataFilters(options) ? retrieveLimit * 3 : retrieveLimit;
     if (mode === 'vector' || mode === 'both') {
         queryVector = Buffer.from(new Float32Array(queryEmbedding).buffer);
-        const scoped = options.repo === undefined ? 0 : db.prepare(`
-      SELECT COUNT(*) AS n FROM exchanges AS e WHERE e.is_sidechain = 0 ${filterClause}
-    `).get(...filterParams).n;
-        vecRows = options.repo !== undefined && scoped <= EXACT_SCAN_MAX ? db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        vec_distance_l2(vec.embedding, ?) AS distance
-      FROM exchanges AS e
-      JOIN vec_exchanges AS vec ON vec.id = e.id
-      WHERE e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY distance ASC
-      LIMIT ?
-    `).all(queryVector, ...filterParams, k).map((row) => ({ ...row, fromVector: true })) : db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        vec.distance
-      FROM vec_exchanges AS vec
-      JOIN exchanges AS e ON vec.id = e.id
-      WHERE vec.embedding MATCH ?
-        AND k = ?
-        AND e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY vec.distance ASC
-    `).all(queryVector, options.repo === undefined ? k : KNN_K_MAX, ...filterParams)
-            .slice(0, k)
+        vecRows = exchangeVectorList(db, queryVector, filter, k, options.repo !== undefined)
             .map((row) => ({ ...row, fromVector: true }));
     }
     const match = mode === 'vector' ? null : buildLexicalQuery(query);
     if (match !== null) {
-        // Lexical search: BM25 over the FTS5 index, user side weighted double.
-        textRows = db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS},
-        0 as distance
-      FROM exchanges_fts AS f
-      JOIN exchanges AS e ON e.rowid = f.rowid
-      WHERE exchanges_fts MATCH ?
-        AND e.is_sidechain = 0
-        ${filterClause}
-      ORDER BY bm25(exchanges_fts, 2.0, 1.0)
-      LIMIT ?
-    `).all(match, ...filterParams, retrieveLimit);
+        textRows = exchangeTextList(db, match, filter, retrieveLimit);
     }
     const summaries = searchSummaries(db, match, queryVector, buildSearchFilters(options, 's'), k);
     const summaryById = new Map();
@@ -327,7 +262,7 @@ export async function searchConversations(query, options = {}) {
     const missing = fusedScored.map(f => f.row.id).filter(id => !rowById.has(id));
     if (missing.length > 0) {
         const hydrated = db.prepare(`
-      SELECT ${EXCHANGE_SELECT_COLUMNS} FROM exchanges AS e
+      SELECT ${EXCHANGE_COLUMNS} FROM exchanges AS e
       WHERE e.id IN (${missing.map(() => '?').join(',')})
     `).all(...missing);
         for (const row of hydrated)

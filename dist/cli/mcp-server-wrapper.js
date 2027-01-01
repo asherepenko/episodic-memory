@@ -7,7 +7,7 @@ import { spawn } from 'child_process';
 import { existsSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { findMissingDeps, installDepsSync } from '../install-check.js';
+import { installDepsSync, missingForSearch } from '../install-check.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 // Compiled location: <plugin>/dist/cli/mcp-server-wrapper.js → plugin root is ../..
@@ -19,7 +19,7 @@ async function main() {
         // healed before launch instead of surfacing as ERR_MODULE_NOT_FOUND after
         // the server starts (#95 Bug 1). installDepsSync is lock-guarded, so it
         // can't race the SessionStart hook's install or a concurrent /plugin install.
-        const missing = findMissingDeps(PLUGIN_ROOT);
+        const missing = missingForSearch(PLUGIN_ROOT);
         if (missing.length > 0) {
             console.error(`episodic-memory: missing/partial dependencies: ${missing.join(', ')}`);
             if (!installDepsSync(PLUGIN_ROOT)) {

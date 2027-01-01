@@ -15,10 +15,11 @@ const pluginRoot = join(__dirname, '..');
 // dynamic import below.
 repairInstall(pluginRoot);
 
-const { findMissingDeps, installDepsSync } = await import('../dist/install-check.js');
+const { findMissingDeps, missingForSearch, installDepsSync } = await import('../dist/install-check.js');
 
 // Self-heal a missing/partial install before spawning the real entry (#95).
-if (findMissingDeps(pluginRoot).length > 0 && !installDepsSync(pluginRoot)) {
+const findMissing = process.argv.includes('--no-summaries') ? missingForSearch : findMissingDeps;
+if (findMissing(pluginRoot).length > 0 && !installDepsSync(pluginRoot)) {
   process.exit(1);
 }
 

@@ -1,8 +1,28 @@
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { log } from './logger.js';
+import { claudeExecutable } from './claude-binary.js';
 import { runCodexSummary, buildCodexSummaryPrompt } from './codex-summarizer.js';
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
+let claude;
+/** Looked up once per process: it can mean running `claude --version`, which blocks. */
+function claudePath() {
+    claude ??= { path: claudeExecutable(PLUGIN_ROOT) };
+    return claude.path;
+}
+/**
+ * There is no `claude` to write this summary with. Nothing is wrong with the
+ * conversation, so callers must not count it as a failed attempt: enough of
+ * those skip a conversation for good.
+ */
+export class NoClaudeError extends Error {
+    constructor() {
+        super('no Claude Code found; a later sync will retry');
+        this.name = 'NoClaudeError';
+    }
+}
 const DEFAULT_CALL_TIMEOUT_MS = 180_000; // 3 min per Claude SDK call
 /**
  * Thrown by callClaude when the SDK yields an `is_error: true` result message.
@@ -138,6 +158,7 @@ async function callClaude(prompt, sessionId, useFallback = false, cwd) {
                 model,
                 max_tokens: 4096,
                 env: getApiEnv(),
+                pathToClaudeCodeExecutable: claudePath() ?? undefined,
                 resume: sessionId,
                 // Resume looks up the session under ~/.claude/projects/<encoded-cwd>/,
                 // so pass the recorded cwd when it still exists on disk (#93).
@@ -469,6 +490,7 @@ class HierarchicalSession {
                     model,
                     max_tokens: 4096,
                     env: getApiEnv(),
+                    pathToClaudeCodeExecutable: claudePath() ?? undefined,
                     abortController: this.abortController,
                     ...(this.resumeSessionId ? { resume: this.resumeSessionId } : {}),
                     // Route resume to the recorded cwd when it still exists on disk (#93).
@@ -584,6 +606,9 @@ export async function summarizeConversation(exchanges, optsOrSessionId) {
             log.warn(`  Codex summarizer unavailable, falling back to Claude: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
+    // Everything below runs `claude`.
+    if (!(opts.hasClaude ?? claudePath() !== null))
+        throw new NoClaudeError();
     const tier = pickTier(exchanges);
     log.debug(`tier=${tier} exchanges=${exchanges.length}`);
     // Resume looks up the session under the recorded cwd; thread it through so

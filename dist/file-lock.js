@@ -104,19 +104,16 @@ function readLockRecord(lockPath) {
     catch {
         return null;
     }
-    if (!raw)
-        return null;
     try {
-        const obj = JSON.parse(raw);
-        if (obj && typeof obj.pid === 'number' && obj.pid > 0) {
-            return { pid: obj.pid, token: typeof obj.token === 'string' ? obj.token : null };
-        }
-        return null;
+        // A bare number is the legacy format written by an older release.
+        const parsed = JSON.parse(raw);
+        const pid = typeof parsed === 'number' ? parsed : parsed?.pid;
+        if (!Number.isInteger(pid) || pid <= 0)
+            return null;
+        return { pid, token: typeof parsed.token === 'string' ? parsed.token : null };
     }
     catch {
-        // Legacy format: a bare PID number written by an older release.
-        const pid = parseInt(raw, 10);
-        return Number.isFinite(pid) && pid > 0 ? { pid, token: null } : null;
+        return null;
     }
 }
 /**

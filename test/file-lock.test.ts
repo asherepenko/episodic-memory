@@ -66,6 +66,13 @@ describe('file lock', () => {
     releaseFileLock(handle!);
   });
 
+  it('does NOT steal a legacy bare-PID lock whose holder is still running', () => {
+    writeFileSync(lockPath, String(process.pid));
+    expect(readLockHolder(lockPath)).toBe(process.pid);
+    expect(acquireFileLock(lockPath)).toBeNull();
+    expect(readFileSync(lockPath, 'utf-8')).toBe(String(process.pid));
+  });
+
   it('steals when the PID is alive but the start token differs (PID reuse)', () => {
     // The recorded PID is alive (it is us), but the start token is from a
     // different process instance — i.e. the original holder died and the OS
