@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.1] - 2027-01-01
+
+### Security
+- **Updated the libraries built into the MCP server.** `fast-uri`, the MCP SDK and `zod` had published security advisories, and are now on versions with none. The `zod` one matters here, because it checks every search your agent sends: a very large input could use up memory. The others are in code for web requests, sign-in and web addresses, which this server does not use.
+
+### Changed
+- **Every library inside the server bundle is pinned to an exact version,** including the ones pulled in by other libraries, and a test fails when the shipped bundle does not match those versions.
+- **A search with more than 5 concepts gets a longer error message.** It is refused as before, and the message still says the limit is 5.
+
 ## [1.18.0] - 2027-01-01
 
 ### Removed

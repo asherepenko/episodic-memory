@@ -1,6 +1,6 @@
 {
   "name": "episodic-memory",
-  "version": "1.18.0",
+  "version": "1.18.1",
   "description": "Semantic search for agent conversations",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -40,11 +40,19 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.220",
     "@huggingface/transformers": "4.2.0",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "better-sqlite3": "^13.0.1",
     "marked": "18.0.7",
     "sqlite-vec": "^0.1.9",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "ajv": "8.21.0",
+    "ajv-formats": "3.0.1",
+    "fast-deep-equal": "3.1.5",
+    "fast-uri": "3.1.9",
+    "json-schema-traverse": "1.1.0",
+    "zod-to-json-schema": "3.25.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
