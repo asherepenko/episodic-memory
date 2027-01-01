@@ -1,4 +1,4 @@
-import type { FeatureExtractionPipeline } from '@huggingface/transformers-darwin-arm64';
+import type { FeatureExtractionPipeline } from '@huggingface/transformers';
 import os from 'node:os';
 import { getTransformersCacheDir, loadTransformers } from './transformers-runtime.js';
 
@@ -135,7 +135,7 @@ export function resolveEmbedThreads(
 
 let embeddingPipeline: FeatureExtractionPipeline | null = null;
 
-// transformers.js 3 exposes `pipeline` through a deeply-distributive generic
+// transformers.js exposes `pipeline` through a deeply-distributive generic
 // overload. TypeScript 7 exceeds its union-complexity limit when contextual
 // typing the known feature-extraction call below, so keep the public runtime
 // contract at this narrow boundary instead.
@@ -144,8 +144,7 @@ export async function initEmbeddings(): Promise<void> {
   try {
     console.error('Loading embedding model (first run may take time)...');
     const { pipeline, env } = await loadTransformers();
-    // Keep model files outside node_modules, and isolate transformer major
-    // versions so an Intel cache is never reused by the Apple Silicon runtime.
+    // Keep model files outside node_modules, in a folder per transformers.js major.
     env.allowLocalModels = true;
     env.useBrowserCache = false;
     env.cacheDir = getTransformersCacheDir();

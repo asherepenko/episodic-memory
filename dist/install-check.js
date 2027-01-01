@@ -35,8 +35,7 @@ function sleepSync(ms) {
 }
 export const REQUIRED_PACKAGES = [
     '@anthropic-ai/claude-agent-sdk',
-    '@huggingface/transformers-darwin-arm64',
-    '@huggingface/transformers-darwin-x64',
+    '@huggingface/transformers',
     'better-sqlite3',
     'sqlite-vec',
 ];

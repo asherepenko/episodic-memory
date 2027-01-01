@@ -86,7 +86,7 @@ export function resolveEmbedThreads(env, cores) {
     return Math.max(1, Math.min(MAX_DEFAULT_EMBED_THREADS, Math.floor(available / 2)));
 }
 let embeddingPipeline = null;
-// transformers.js 3 exposes `pipeline` through a deeply-distributive generic
+// transformers.js exposes `pipeline` through a deeply-distributive generic
 // overload. TypeScript 7 exceeds its union-complexity limit when contextual
 // typing the known feature-extraction call below, so keep the public runtime
 // contract at this narrow boundary instead.
@@ -96,8 +96,7 @@ export async function initEmbeddings() {
     try {
         console.error('Loading embedding model (first run may take time)...');
         const { pipeline, env } = await loadTransformers();
-        // Keep model files outside node_modules, and isolate transformer major
-        // versions so an Intel cache is never reused by the Apple Silicon runtime.
+        // Keep model files outside node_modules, in a folder per transformers.js major.
         env.allowLocalModels = true;
         env.useBrowserCache = false;
         env.cacheDir = getTransformersCacheDir();

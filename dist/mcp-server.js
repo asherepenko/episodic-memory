@@ -6921,25 +6921,18 @@ var init_paths = __esm({
 // src/transformers-runtime.ts
 import os2 from "node:os";
 import path2 from "node:path";
-function selectTransformersPackage(platform = process.platform, arch = process.arch) {
-  return platform === "darwin" && arch === "x64" ? INTEL_MAC_TRANSFORMERS : CURRENT_TRANSFORMERS;
-}
-function transformersCacheKey(platform = process.platform, arch = process.arch) {
-  return selectTransformersPackage(platform, arch) === INTEL_MAC_TRANSFORMERS ? "transformers-v3" : "transformers-v4";
-}
 function getTransformersCacheDir() {
   const cacheHome = process.env.XDG_CACHE_HOME ?? path2.join(os2.homedir(), ".cache");
-  return path2.join(cacheHome, "episodic-memory", transformersCacheKey());
+  return path2.join(cacheHome, "episodic-memory", CACHE_KEY);
 }
 async function loadTransformers() {
-  return import(selectTransformersPackage());
+  return import("@huggingface/transformers");
 }
-var INTEL_MAC_TRANSFORMERS, CURRENT_TRANSFORMERS;
+var CACHE_KEY;
 var init_transformers_runtime = __esm({
   "src/transformers-runtime.ts"() {
     "use strict";
-    INTEL_MAC_TRANSFORMERS = "@huggingface/transformers-darwin-x64";
-    CURRENT_TRANSFORMERS = "@huggingface/transformers-darwin-arm64";
+    CACHE_KEY = "transformers-v4";
   }
 });
 
@@ -8023,7 +8016,7 @@ var VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    VERSION = "1.17.0";
+    VERSION = "1.18.0";
   }
 });
 

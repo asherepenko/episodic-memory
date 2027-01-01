@@ -1,29 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  getTransformersCacheDir,
-  selectTransformersPackage,
-  transformersCacheKey,
-} from '../src/transformers-runtime.js';
+import { REQUIRED_PACKAGES } from '../src/install-check.js';
+import { getTransformersCacheDir } from '../src/transformers-runtime.js';
 
-describe('selectTransformersPackage', () => {
-  it('uses the Intel-compatible runtime on Intel Macs', () => {
-    expect(selectTransformersPackage('darwin', 'x64'))
-      .toBe('@huggingface/transformers-darwin-x64');
-    expect(transformersCacheKey('darwin', 'x64')).toBe('transformers-v3');
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8'));
+
+describe('transformers runtime', () => {
+  it('installs a single copy of transformers.js', () => {
+    const copies = Object.entries<string>(pkg.dependencies)
+      .filter(([name, spec]) => `${name} ${spec}`.includes('@huggingface/transformers'));
+    expect(copies.map(([name]) => name)).toEqual(['@huggingface/transformers']);
+    expect(REQUIRED_PACKAGES.filter(name => name.startsWith('@huggingface/')))
+      .toEqual(['@huggingface/transformers']);
   });
 
-  it('uses the current runtime on Apple Silicon Macs', () => {
-    expect(selectTransformersPackage('darwin', 'arm64'))
-      .toBe('@huggingface/transformers-darwin-arm64');
-    expect(transformersCacheKey('darwin', 'arm64')).toBe('transformers-v4');
-  });
-
-  it('uses the current runtime on other supported platforms', () => {
-    expect(selectTransformersPackage('linux', 'x64'))
-      .toBe('@huggingface/transformers-darwin-arm64');
+  it('keeps the cache folder existing installs already downloaded the model to', () => {
+    const major = pkg.dependencies['@huggingface/transformers'].split('.')[0];
+    expect(path.basename(getTransformersCacheDir())).toBe('transformers-v4');
+    expect(major, 'a new major needs its own cache folder').toBe('4');
   });
 
   it('keeps the model cache stable when the index directory is overridden', () => {
