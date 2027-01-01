@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.20.1] - 2027-01-01
+
+### Fixed
+- **Writing summaries no longer leaves chats behind.** Claude Code saved the plugin's requests for summaries as chats, and sync archived them like yours. On one archive of 77,000 files, 46,500 were such leftovers. They took 6.7 GB and a quarter of the results in test searches. Summaries made by continuing an existing chat also added the request to that chat; that stops too. Leftovers from earlier versions are not removed.
+
 ## [1.20.0] - 2027-01-01
 
 ### Changed

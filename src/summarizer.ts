@@ -203,6 +203,9 @@ async function callClaude(prompt: string, sessionId?: string, useFallback = fals
         env: getApiEnv(),
         pathToClaudeCodeExecutable: claudePath() ?? undefined,
         resume: sessionId,
+        // Else Claude Code saves our prompts as a chat, or adds them to the resumed
+        // one, and sync archives them as if they were the user's.
+        persistSession: false,
         // Resume looks up the session under ~/.claude/projects/<encoded-cwd>/,
         // so pass the recorded cwd when it still exists on disk (#93).
         ...(cwd && fs.existsSync(cwd) ? { cwd } : {}),
@@ -574,6 +577,7 @@ class HierarchicalSession {
           pathToClaudeCodeExecutable: claudePath() ?? undefined,
           abortController: this.abortController,
           ...(this.resumeSessionId ? { resume: this.resumeSessionId } : {}),
+          persistSession: false,
           // Route resume to the recorded cwd when it still exists on disk (#93).
           ...(this.cwd && fs.existsSync(this.cwd) ? { cwd: this.cwd } : {}),
           settingSources: [],

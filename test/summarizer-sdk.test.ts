@@ -3,16 +3,19 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { openConversationSyncStateStore, syncConversations } from '../src/sync/index.js';
+import { summarizeConversation } from '../src/summarizer.js';
+import type { ConversationExchange } from '../src/types.js';
 import { suppressConsole } from './test-utils.js';
 
 type Reply = { error?: string; text?: string; retryForever?: string };
-const sdk = vi.hoisted(() => ({ reply: (_prompt: string): Reply => ({}), calls: 0 }));
+const sdk = vi.hoisted(() => ({ reply: (_prompt: string): Reply => ({}), calls: 0, saved: [] as unknown[] }));
 
 // Stands in for the Claude subprocess. The error replies are what Claude Code
 // 2.x sent for a wrong token, a missing login, a wrong model and no network.
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
-  query: ({ prompt, options }: { prompt: string | AsyncIterable<{ message: { content: string } }>; options: { abortController: AbortController } }) =>
+  query: ({ prompt, options }: { prompt: string | AsyncIterable<{ message: { content: string } }>; options: { abortController: AbortController; persistSession?: boolean } }) =>
     (async function* () {
+      sdk.saved.push(options.persistSession ?? true);
       const prompts = typeof prompt === 'string' ? [{ message: { content: prompt } }] : prompt;
       for await (const m of prompts) {
         sdk.calls++;
@@ -116,4 +119,23 @@ describe('syncing while Claude cannot answer', () => {
     for (const name of ['1-bad', '2', '3-bad', '4', '5-bad', '6', '7-bad', '8']) writeChat(name, 1);
     expect((await sync()).summarized).toBe(4);
   });
+});
+
+// Claude Code saves every session as a chat, which sync then archives like the
+// user's own. With `resume` it writes our prompts into the user's chat.
+it.each([
+  ['short', 1, undefined],
+  ['medium', 8, 'session-1'],
+  ['long', 16, undefined],
+  ['long', 16, 'session-1'],
+])('a summary of a %s chat (%i messages, resuming %s) leaves no chat behind', async (_, messages, sessionId) => {
+  const restore = suppressConsole();
+  sdk.reply = () => ({});
+  sdk.saved = [];
+  const exchanges = Array.from({ length: messages }, (_, i) => ({
+    id: `e${i}`, userMessage: `please change ${i} `.repeat(40), assistantMessage: 'changed it '.repeat(40),
+  })) as unknown as ConversationExchange[];
+  await summarizeConversation(exchanges, { hasClaude: true, sessionId });
+  restore();
+  expect(sdk.saved).toEqual([false]);
 });

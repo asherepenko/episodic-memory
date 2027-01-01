@@ -72,7 +72,7 @@ test/                                     # real SQLite, no mocks
 
 **Embeddings and API**
 - Local `@huggingface/transformers`. Default encoder `multilingual-e5-small` (384-dim); `EPISODIC_MEMORY_EMBED_MODEL=bge-small-en` opts into the English-only model. If the backend fails to load, search warns once and falls back to BM25 for the process. Cross-encoder rerank was removed in 1.16.0: on 15 real queries it ranked no better than fused search and ran 5× slower warm, minutes cold.
-- Claude summaries go to the Anthropic API (`EPISODIC_MEMORY_API_BASE_URL`, `_API_MODEL`, `_API_MODEL_FALLBACK`, `_API_TIMEOUT_MS`, `_API_TOKEN`, `ANTHROPIC_API_KEY`); Codex summaries go through `codex app-server` (`EPISODIC_MEMORY_CODEX_BIN`, `_CODEX_MODEL`, `_CODEX_SUMMARY_TIMEOUT_MS`). Near-duplicate summaries are collapsed (`src/dedup.ts`).
+- Claude summaries go to the Anthropic API (`EPISODIC_MEMORY_API_BASE_URL`, `_API_MODEL`, `_API_MODEL_FALLBACK`, `_API_TIMEOUT_MS`, `_API_TOKEN`, `ANTHROPIC_API_KEY`); Codex summaries go through `codex app-server` (`EPISODIC_MEMORY_CODEX_BIN`, `_CODEX_MODEL`, `_CODEX_SUMMARY_TIMEOUT_MS`). Near-duplicate summaries are collapsed (`src/dedup.ts`). Every Agent SDK call sets `persistSession: false`; without it Claude Code saves our prompts as chats, and sync archives those.
 
 ## Distribution
 
